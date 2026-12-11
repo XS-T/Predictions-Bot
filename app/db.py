@@ -37,6 +37,39 @@ class User(Base):
     password_hash = Column(String(200), nullable=False)
     token_version = Column(Integer, default=0)  # bump to log out all sessions
     created_at = Column(Integer, default=now)
+    role = Column(String(16), default="admin")      # admin (full control) | viewer (read-only). NULL = admin (older DBs)
+    totp_secret = Column(String(64), nullable=True) # 2FA secret (pending until enabled)
+    totp_enabled = Column(Boolean, default=False)
+    totp_last_step = Column(Integer, nullable=True) # last accepted 2FA time step (no code reuse)
+    disabled = Column(Boolean, default=False)
+    last_login = Column(Integer, nullable=True)
+
+
+class AuditLog(Base):
+    """Every change made from the dashboard (and every login attempt): who, what, where from, and the result."""
+    __tablename__ = "audit_log"
+    id = Column(Integer, primary_key=True)
+    ts = Column(Integer, default=now, index=True)
+    username = Column(String(64), index=True)
+    role = Column(String(16))
+    ip = Column(String(64))
+    bot = Column(String(16), index=True)      # hub | cptb | pcbp | all
+    action = Column(String(200))
+    status = Column(String(16))                # ok | failed | denied | error <code>
+    details = Column(JSON)
+
+
+class Alert(Base):
+    """Alerts raised by the hub's monitor (bot down, kill switch, trades, errors, backups...)."""
+    __tablename__ = "alerts"
+    id = Column(Integer, primary_key=True)
+    ts = Column(Integer, default=now, index=True)
+    level = Column(String(8))                 # info | warn | error
+    bot = Column(String(16))
+    kind = Column(String(32))
+    title = Column(String(200))
+    message = Column(Text)
+    delivery = Column(JSON)                   # per channel: sent / failed: reason / skipped
 
 
 class Setting(Base):
@@ -236,6 +269,15 @@ DEFAULT_SETTINGS = {
     "horizon_hours": 24,              # how far ahead it predicts (and the max holding time of a trade)
     "horizon_bars": 24,               # derived: horizon_hours / timeframe hours (kept in sync, not set directly)
     # advisors: learning from the other two bots
+    # alerts (Discord / email / browser). Secrets are write-only through the API and never sent back.
+    "alerts_discord_webhook": "",
+    "alerts_email_to": "",
+    "alerts_smtp": {"host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": ""},
+    "alerts_min_level": "warn",       # info | warn | error: lowest level that goes to Discord/email
+    "alerts_events": ["bot_down", "kill_switch", "trade", "error", "backup", "validation", "mode", "login"],
+    # backups
+    "backup_hour": 3,                 # local hour for the daily backup
+    "backup_keep_days": 14,
     "advisor_mode": "auto",           # auto: use advisors only while they help on unseen data | always | off
     "use_cptb": True,                 # read CPTB's predictions/model as inputs
     "use_pcbp": True,                 # read PCBP's models as inputs
@@ -340,11 +382,17 @@ def get_setting(key, default=None):
         return json.loads(row.value)
 
 
+# Hub-only settings that never go into the bot's settings (and never to the browser through /api/status):
+# alert channels hold secrets (webhook URL, SMTP password); seen-markers are per user.
+PRIVATE_PREFIXES = ("alerts_", "backup_")
+
+
 def get_settings() -> dict:
     with session() as s:
-        out = dict(DEFAULT_SETTINGS)
+        out = {k: v for k, v in DEFAULT_SETTINGS.items() if not k.startswith(PRIVATE_PREFIXES)}
         for row in s.scalars(select(Setting)):
-            out[row.key] = json.loads(row.value)
+            if not row.key.startswith(PRIVATE_PREFIXES):
+                out[row.key] = json.loads(row.value)
         return out
 
 

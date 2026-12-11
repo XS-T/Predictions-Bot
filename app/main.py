@@ -15,6 +15,8 @@ def main():
 
     brain.load()
     engine.start()
+    from .hub import monitor
+    monitor.start()  # watches all three bots: alerts, daily backup
     log(f"Dashboard on http://{config.HOST}:{config.PORT}  (data source: {config.DATA_SOURCE})")
     # Behind Traefik, trust X-Forwarded-For from the proxy so login rate-limiting sees real client IPs.
     uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="warning", proxy_headers=True,

@@ -1,19 +1,17 @@
 import re
 import threading
 
-import httpx
-
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import advisors, config
-from .auth import (COOKIE, check_pw, current_user, hash_pw, make_token, rate_limited, record_fail, session_user)
+from .auth import (COOKIE, check_pw, current_user, hash_pw, make_token, rate_limited, record_fail, role_of)
 from .brokers import AlpacaBroker, alpaca_selftest, get_broker
-from .db import (DEFAULT_SETTINGS, Event, ModelVersion, Prediction, Trade, User,
+from .db import (DEFAULT_SETTINGS, PRIVATE_PREFIXES, Event, ModelVersion, Prediction, Trade, User,
                  get_setting, get_settings, log, now, session, set_setting)
 from .engine import engine
 from .learner import brain
@@ -25,12 +23,41 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 Auth = Depends(current_user)
 
 
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+       "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
+       "frame-ancestors 'none'")
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     resp = await call_next(request)
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Content-Security-Policy"] = CSP
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    if config.COOKIE_SECURE:
+        resp.headers["Strict-Transport-Security"] = "max-age=31536000"
+    if request.url.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
+@app.middleware("http")
+async def audit_changes(request: Request, call_next):
+    """Every state-changing API call is written to the audit log: who, from where, what, and the result."""
+    if request.method in ("GET", "HEAD", "OPTIONS") or not request.url.path.startswith("/api/"):
+        return await call_next(request)
+    body = await request.body()  # cached by Starlette, so the route can still read it
+    resp = await call_next(request)
+    if request.url.path in ("/api/login", "/api/alerts/seen"):
+        return resp  # login writes its own, richer entry; marking alerts read isn't worth logging
+    try:
+        from . import audit
+        audit.record_request(request, body, resp.status_code)
+    except Exception as e:  # noqa: BLE001  (auditing must never break the dashboard)
+        log(f"Audit log write failed: {e}", "warn")
     return resp
 
 
@@ -47,8 +74,14 @@ def page(name: str) -> HTMLResponse:
 COOKIE_PATH = config.BASE_PATH or "/"
 
 
+def _no_pages_when_headless():
+    if config.HEADLESS:
+        raise HTTPException(404, "This bot is managed by the Predictions Bot hub; it has no dashboard of its own")
+
+
 @app.get("/")
 def index(request: Request):
+    _no_pages_when_headless()
     if not request.cookies.get(COOKIE):
         return RedirectResponse(f"{config.BASE_PATH}/login")
     return page("index.html")
@@ -65,6 +98,7 @@ def healthz():
 
 @app.get("/login")
 def login_page():
+    _no_pages_when_headless()
     return page("login.html")
 
 
@@ -72,23 +106,51 @@ def login_page():
 class LoginIn(BaseModel):
     username: str
     password: str
+    code: str = ""
+
+
+def _login_failed(ip: str, username: str, why: str):
+    from . import alerts, audit
+    record_fail(ip)
+    log(f"Failed login for '{username[:40]}' from {ip} ({why})", "warn")
+    audit.write(username[:64], None, ip, "hub", "login", "failed", {"reason": why})
+    alerts.raise_alert("warn", "hub", "login", "Failed dashboard login", f"'{username[:40]}' from {ip}: {why}",
+                       key=f"loginfail:{ip}", cooldown=900)
 
 
 @app.post("/api/login")
 def login(body: LoginIn, request: Request, response: Response):
+    _no_pages_when_headless()
+    from . import audit, totp
     ip = request.client.host if request.client else "?"
     if rate_limited(ip):
         raise HTTPException(429, "Too many attempts. Wait 15 minutes.")
     with session() as s:
         u = s.scalars(select(User).where(User.username == body.username)).first()
     if not u or not check_pw(body.password, u.password_hash):
-        record_fail(ip)
-        log(f"Failed login for '{body.username[:40]}' from {ip}", "warn")
+        _login_failed(ip, body.username, "wrong username or password")
         raise HTTPException(401, "Wrong username or password")
+    if u.disabled:
+        _login_failed(ip, body.username, "account disabled")
+        raise HTTPException(401, "This account is disabled")
+    step = None
+    if u.totp_enabled:
+        if not body.code.strip():
+            raise HTTPException(401, "2FA_CODE_REQUIRED")  # password was right: ask for the code (not a failure)
+        step = totp.verify(u.totp_secret, body.code, u.totp_last_step)
+        if step is None:
+            _login_failed(ip, body.username, "wrong or reused 2FA code")
+            raise HTTPException(401, "Wrong 2FA code")
+    with session() as s:
+        row = s.get(User, u.id)
+        row.last_login = now()
+        if step is not None:
+            row.totp_last_step = step
     response.set_cookie(COOKIE, make_token(u), httponly=True, samesite="strict", path=COOKIE_PATH,
                         secure=config.COOKIE_SECURE, max_age=config.SESSION_HOURS * 3600)
     log(f"Login: {u.username} from {ip}")
-    return {"ok": True}
+    audit.write(u.username, role_of(u), ip, "hub", "login", "ok", {"2fa": bool(u.totp_enabled)})
+    return {"ok": True, "setup_2fa": config.REQUIRE_2FA and not u.totp_enabled}
 
 
 @app.post("/api/logout")
@@ -104,6 +166,8 @@ class PwIn(BaseModel):
 
 @app.post("/api/password")
 def change_password(body: PwIn, response: Response, user: User = Auth):
+    if getattr(user, "service", False):
+        raise HTTPException(400, "Change passwords in the hub")
     if not check_pw(body.current, user.password_hash):
         raise HTTPException(400, "Current password is wrong")
     if len(body.new) < 10:
@@ -533,7 +597,7 @@ def update_settings(body: dict, user: User = Auth):
     for k, v in body.items():
         if k in ("fee_rate", "slippage"):
             raise HTTPException(400, f"'{k}' is read from Alpaca (fee tier / live spread), not set by hand")
-        if k in LOCKED or k not in DEFAULT_SETTINGS:
+        if k in LOCKED or k not in DEFAULT_SETTINGS or k.startswith(PRIVATE_PREFIXES):
             raise HTTPException(400, f"'{k}' can't be changed here")
         default = DEFAULT_SETTINGS[k]
         if isinstance(default, bool):
@@ -649,6 +713,22 @@ class ModeIn(BaseModel):
     mode: str
     password: str = ""
     confirm: str = ""
+    code: str = ""
+
+
+def confirm_identity(user, password: str, code: str):
+    """Password (and 2FA code, when the account has 2FA) for the most dangerous actions: going live."""
+    from . import totp
+    if getattr(user, "service", False):
+        return
+    if not check_pw(password, user.password_hash):
+        raise HTTPException(400, "Password is wrong")
+    if getattr(user, "totp_enabled", False):
+        step = totp.verify(user.totp_secret, code, user.totp_last_step)
+        if step is None:
+            raise HTTPException(400, "2FA code is wrong (or already used)")
+        with session() as s:
+            s.get(User, user.id).totp_last_step = step
 
 
 @app.post("/api/mode")
@@ -660,8 +740,7 @@ def set_mode(body: ModeIn, user: User = Auth):
     if body.mode == "live":
         if config.DATA_SOURCE == "synthetic":
             raise HTTPException(400, "Live trading is disabled in synthetic demo mode")
-        if not check_pw(body.password, user.password_hash):
-            raise HTTPException(400, "Password is wrong")
+        confirm_identity(user, body.password, body.code)
         if body.confirm != "GO LIVE":
             raise HTTPException(400, 'Type GO LIVE to confirm')
         try:
@@ -722,87 +801,71 @@ def close_all(user: User = Auth):
     return {"ok": True}
 
 
-# ---------------- hub: the other bots' dashboards, behind this bot's login ----------------
-# CPTB and PCBP have no Traefik route of their own. They sit on the private "bots" Docker network and this
-# dashboard passes them through at /cptb/ and /pcbp/. You must be logged in here first (PCBP's dashboard has
-# no login of its own; CPTB still asks for its own). This bot's session cookie is never passed on to them.
-HUB_BOTS = {"cptb": ("CPTB", lambda: config.CPTB_URL), "pcbp": ("PCBP", lambda: config.PCBP_URL)}
-_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "trailers",
-        "transfer-encoding", "upgrade", "host", "content-length", "content-encoding"}
-_hub_client: httpx.AsyncClient | None = None
+# ---------------- validation: is trading and learning actually working? ----------------
+@app.get("/api/validate")
+def validate(user: User = Auth):
+    """Each check is ok / warn / fail with a plain-language detail. Read-only and cheap (no orders placed;
+    the paper trade test is separate: POST /api/alpaca/selftest)."""
+    from .market_data import load_candles, tf_seconds
+    from . import reality
+    st = get_settings()
+    nowt = now()
+    checks = []
+
+    def add(name, ok, detail, warn=False):
+        checks.append({"name": name, "ok": bool(ok), "level": "ok" if ok else ("warn" if warn else "fail"), "detail": detail})
+
+    es = engine.status
+    tick_age = nowt - es["last_tick"] if es.get("last_tick") else None
+    add("Engine running", es.get("running") and tick_age is not None and tick_age < 180,
+        f"last tick {tick_age:.0f}s ago" if tick_age is not None else "no tick yet")
+    acct = es.get("account") or {}
+    add("Alpaca account reachable", bool(acct) and not acct.get("error"),
+        acct.get("error") or (f"{acct.get('status', '?')} · crypto {acct.get('crypto_status', '?')} · equity "
+                              f"${float(acct.get('equity') or 0):,.2f}" if acct else "not synced yet"))
+    stale = []
+    for sym in st["symbols"]:
+        h = load_candles(sym, "1h", limit=1)
+        age = (nowt - (int(h["ts"].iloc[-1]) + 3600)) / 3600 if len(h) else None
+        if age is None or age > st["max_data_age_hours"]:
+            stale.append(f"{sym} ({'none' if age is None else f'{age:.1f}h old'})")
+    add("Market data fresh", not stale, "every coin's newest candle is recent" if not stale else "stale: " + ", ".join(stale))
+    add("Model trained", brain.model is not None, f"champion v{brain.version}" if brain.model is not None else "no model yet")
+    if brain.model is not None:
+        age_h = (nowt - brain.last_train_ts) / 3600 if brain.last_train_ts else None
+        add("Retraining on schedule", age_h is not None and age_h < 2 * st["retrain_hours"] + 2,
+            f"last training {age_h:.1f}h ago (every {st['retrain_hours']}h)" if age_h is not None else "not trained since start", warn=True)
+        with session() as s:
+            mv = s.get(ModelVersion, brain.version)
+            auc = ((mv.metrics or {}).get("holdout") or {}).get("auc") if mv else None
+        add("Model beats a coin flip on unseen data", auc is not None and auc > 0.5,
+            f"holdout AUC {auc:.3f}" if auc is not None else "no holdout score")
+        add("Edge after fees on unseen data", brain.edge_ok, "yes" if brain.edge_ok else
+            "no after-fee edge yet: live trading is blocked until there is one", warn=True)
+    tfs = tf_seconds(st["timeframe"])
+    with session() as s:
+        last_pred = s.scalar(select(func.max(Prediction.created_at)))
+        graded = s.scalar(select(func.count()).select_from(Prediction).where(Prediction.resolved.is_(True))) or 0
+        due = s.scalar(select(func.count()).select_from(Prediction).where(
+            Prediction.resolved.is_(False), Prediction.resolve_ts < nowt - 2 * tfs)) or 0
+        errors = s.scalar(select(func.count()).select_from(Event).where(Event.level == "error", Event.ts > nowt - 86400)) or 0
+    add("Making predictions every candle", last_pred is not None and nowt - last_pred < 2 * tfs + 600,
+        f"latest {(nowt - last_pred) / 60:.0f} min ago" if last_pred else "none yet")
+    add("Grading predictions (learning from outcomes)", due == 0,
+        f"{graded:,} graded" + (f"; {due} overdue" if due else ""))
+    cf = reality.confidence_report()
+    add("Confidence matches reality", not cf.get("overconfident"),
+        f"said {cf['stated']:.0%}, won {cf['actual']:.0%} (last {cf['n']})" if cf.get("n") else "not enough graded signals yet",
+        warn=True)
+    add("Kill switch clear", not st.get("kill_switch"), "clear" if not st.get("kill_switch") else "ON")
+    add("No reality-check pause", not st.get("guard_pause"), "clear" if not st.get("guard_pause") else "live entries paused", warn=True)
+    add("Trading enabled", st.get("trading_enabled"), "on" if st.get("trading_enabled") else "paused", warn=True)
+    add("No errors in the last 24h", errors == 0, f"{errors} error(s) in the log" if errors else "none", warn=True)
+    fails = [c for c in checks if c["level"] == "fail"]
+    return {"ok": not fails, "checks": checks, "at": nowt, "mode": st["mode"]}
 
 
-def _hub_http() -> httpx.AsyncClient:
-    global _hub_client
-    if _hub_client is None:
-        _hub_client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0), follow_redirects=False)
-    return _hub_client
+# ---------------- hub: users, 2FA, audit, alerts, backups, and the CPTB/PCBP connectors ----------------
+from . import hub_api  # noqa: E402  (imports from this module lazily)
 
-
-async def _pass_through(name: str, path: str, request: Request) -> Response:
-    label, url_of = HUB_BOTS[name]
-    base = url_of()
-    if not base:
-        raise HTTPException(404, f"{label} isn't connected to this hub (set {name.upper()}_URL)")
-    try:
-        session_user(request)  # logged in to the hub? (each bot does its own CSRF checks)
-    except HTTPException:
-        if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
-            return RedirectResponse(f"{config.BASE_PATH}/login?next={config.BASE_PATH}/{name}/")
-        raise
-    url = f"{base}/{path}" + (f"?{request.url.query}" if request.url.query else "")
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP and k.lower() != "cookie"}
-    theirs = "; ".join(f"{k}={v}" for k, v in request.cookies.items() if k != COOKIE)
-    if theirs:
-        headers["cookie"] = theirs
-    headers["x-forwarded-for"] = request.client.host if request.client else ""
-    headers["x-forwarded-proto"] = request.url.scheme
-    headers["x-forwarded-host"] = request.headers.get("host", "")
-    headers["x-forwarded-prefix"] = f"{config.BASE_PATH}/{name}"
-    try:
-        r = await _hub_http().request(request.method, url, headers=headers, content=await request.body())
-    except httpx.HTTPError as e:
-        msg = f"{label} isn't reachable from the hub ({type(e).__name__}). Is its container running?"
-        if "text/html" in request.headers.get("accept", ""):
-            return HTMLResponse(f"<!doctype html><title>{label} offline</title><body style='font-family:system-ui;"
-                                f"background:#0b0e13;color:#e6e9ef;padding:40px'><h2>{label} is offline</h2><p>{msg}</p>"
-                                f"<p><a style='color:#4cc2ff' href='{config.BASE_PATH}/'>Back to the hub</a></p>", 502)
-        raise HTTPException(502, msg)
-    resp = Response(content=r.content, status_code=r.status_code)
-    for k, v in r.headers.multi_items():
-        if k.lower() not in _HOP:
-            resp.headers.append(k, v)
-    return resp
-
-
-@app.get("/cptb")
-@app.get("/pcbp")
-def hub_slash(request: Request):
-    return RedirectResponse(f"{config.BASE_PATH}{request.url.path}/")
-
-
-@app.api_route("/cptb/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])
-async def hub_cptb(path: str, request: Request):
-    return await _pass_through("cptb", path, request)
-
-
-@app.api_route("/pcbp/{path:path}", methods=["GET", "HEAD"])  # PCBP's dashboard is read-only
-async def hub_pcbp(path: str, request: Request):
-    return await _pass_through("pcbp", path, request)
-
-
-@app.get("/api/bots")
-async def hub_bots(user: User = Auth):
-    """Which bots this hub is connected to, and whether each one answers its health check right now."""
-    out = []
-    for name, (label, url_of) in HUB_BOTS.items():
-        base = url_of()
-        row = {"name": name, "label": label, "connected": bool(base), "path": f"{config.BASE_PATH}/{name}/"}
-        if base:
-            try:
-                r = await _hub_http().get(f"{base}/healthz", timeout=3.0)
-                row["up"] = r.status_code == 200
-            except httpx.HTTPError:
-                row["up"] = False
-        out.append(row)
-    return out
+app.include_router(hub_api.router)

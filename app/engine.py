@@ -336,6 +336,8 @@ class Engine:
         return max(0.0, amt), why
 
     def entries(self, st, preds):
+        if not st.get("trading_enabled") or st.get("kill_switch"):
+            return  # never opens a position while trading is paused or the kill switch is on, whoever calls it
         mode = st["mode"]
         with self.lock:
             open_pos = self.open_positions(mode)

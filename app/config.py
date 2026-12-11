@@ -47,13 +47,23 @@ SESSION_HOURS = int(os.getenv("SESSION_HOURS", "12"))
 # Empty (the default) = served at the site root, as before.
 _bp = os.getenv("BASE_PATH", "").strip().strip("/")
 BASE_PATH = f"/{_bp}" if _bp else ""
+# Managed by the Predictions Bot hub: the hub's server calls this bot's API with this shared secret
+# (header X-Internal-Token), over the private Docker network. Empty = off. 16+ characters.
+INTERNAL_TOKEN = os.getenv("INTERNAL_TOKEN", "").strip()
+# Headless: no dashboard pages or password logins at all; only the internal-token API and /healthz.
+# Used inside the combined stack, where the hub is the only dashboard.
+HEADLESS = os.getenv("HEADLESS", "false").strip().lower() in ("1", "true", "yes")
+# Every dashboard user must set up an authenticator app (2FA) before using the dashboard.
+REQUIRE_2FA = os.getenv("REQUIRE_2FA", "true").strip().lower() not in ("0", "false", "no")
 # Login cookie name. Bots sharing one domain (behind the hub) need different names so logins don't collide.
 COOKIE_NAME = os.getenv("COOKIE_NAME", "pb_session")
 
-# Hub: the other bots' dashboards, reached over the private "bots" Docker network and served through this
-# dashboard at /cptb/ and /pcbp/ (behind this bot's login). Empty = not connected.
+# Hub: the other bots, reached over the private "bots" Docker network. This dashboard controls them through
+# their internal APIs, authenticated with a shared key per bot (16+ characters). Empty URL = not connected.
 CPTB_URL = os.getenv("CPTB_URL", "").rstrip("/")     # e.g. http://cptb:8000
-PCBP_URL = os.getenv("PCBP_URL", "").rstrip("/")     # e.g. http://pcbp:8501
+CPTB_TOKEN = os.getenv("CPTB_TOKEN", "").strip()     # = CPTB's INTERNAL_TOKEN
+PCBP_URL = os.getenv("PCBP_URL", "").rstrip("/")     # e.g. http://pcbp:8502 (PCBP's control API)
+PCBP_TOKEN = os.getenv("PCBP_TOKEN", "").strip()     # = PCBP's PCBP_API_TOKEN
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 
 # Alpaca. Paper and live are separate accounts with separate key pairs.
