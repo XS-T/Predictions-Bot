@@ -21,7 +21,7 @@ import pandas as pd
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import config
 from .db import ModelVersion, Prediction, Trade, get_settings, log, now, session, set_setting
@@ -116,9 +116,50 @@ class Brain:
         data = pd.concat(frames, ignore_index=True)
         return data.dropna(subset=FEATURES[:20])  # warm-up rows; the models handle remaining NaNs
 
+    def prediction_gate(self, settings=None) -> dict:
+        """Are the predictions good enough for trade data to start teaching? Checked before every training run
+        and every refit of the losing-setups filter. Until it opens, the bot still trades (on paper) and keeps
+        every trade; they all become lessons the moment it opens."""
+        from .reality import confidence_report
+        st = settings or get_settings()
+        need_n, need_auc = int(st.get("trade_learning_min_graded", 300)), float(st.get("trade_learning_min_auc", 0.55))
+        with session() as s:
+            graded = s.scalar(select(func.count(Prediction.id)).where(
+                Prediction.resolved.is_(True), Prediction.outcome.is_not(None), Prediction.abstain_reason.is_(None),
+                Prediction.excluded.is_not(True))) or 0
+            mv = s.get(ModelVersion, self.version) if self.version else None
+            auc = ((mv.metrics or {}).get("holdout") or {}).get("auc") if mv else None
+        conf = confidence_report(200)  # the trade signals (prob >= entry threshold), when there are 30+
+        with session() as s:  # and every recent graded prediction, so a bot that rarely signals isn't stuck
+            rec = s.execute(select(Prediction.prob, Prediction.outcome).where(
+                Prediction.resolved.is_(True), Prediction.outcome.is_not(None), Prediction.abstain_reason.is_(None),
+                Prediction.excluded.is_not(True), Prediction.prob.is_not(None))
+                .order_by(Prediction.id.desc()).limit(need_n or 300)).all()
+        if len(rec) >= 30:
+            said, real = float(np.mean([r[0] for r in rec])), float(np.mean([r[1] for r in rec]))
+            honest = abs(said - real) <= 0.10 and not (conf.get("n", 0) >= 30 and conf.get("overconfident"))
+            conf_detail = (f"said {said * 100:.0f}% → {real * 100:.0f}% real on the last {len(rec)} predictions"
+                           + (f"; signals {conf['stated'] * 100:.0f}% → {conf['actual'] * 100:.0f}%" if conf.get("n", 0) >= 30 else ""))
+        else:
+            honest, conf_detail = False, "needs 30+ graded predictions"
+        checks = [
+            {"name": "Graded predictions", "ok": graded >= need_n, "detail": f"{graded:,} of {need_n:,}"},
+            {"name": "Skill on unseen data", "ok": auc is not None and auc >= need_auc,
+             "detail": f"AUC {auc:.3f} (needs {need_auc:.2f})" if auc is not None else "no model yet"},
+            {"name": "Honest confidence", "ok": honest, "detail": conf_detail},
+        ]
+        on = bool(st.get("trade_learning_gate", True))
+        ok = (not on) or all(c["ok"] for c in checks)
+        out = {"ok": ok, "enabled": on, "checks": checks, "at": now()}
+        self.status["trade_gate"] = out
+        return out
+
     def trade_samples(self, settings):
         """The bot's own closed trades (paper + live) as extra training examples: same features it saw when it
-        bought, labelled by what really happened after Alpaca's fills and fees."""
+        bought, labelled by what really happened after Alpaca's fills and fees. Only once the predictions have
+        proven good (prediction_gate)."""
+        if not self.prediction_gate(settings)["ok"]:
+            return pd.DataFrame()
         with session() as s:
             trades = s.scalars(select(Trade).where(Trade.excluded.is_not(True)).order_by(Trade.id)).all()
         rows = []
@@ -214,7 +255,9 @@ class Brain:
                 return {"ok": False, "msg": msg}
             trades = self.trade_samples(st)
             # the teachers' real trades on their own Alpaca accounts (CPTB's), seen through this bot's features
-            teach, teach_info = teachers.teacher_trade_samples(data, st, 4 * 3600 if st["timeframe"] == "4h" else 3600)
+            gate = self.status.get("trade_gate") or self.prediction_gate(st)
+            teach, teach_info = (teachers.teacher_trade_samples(data, st, 4 * 3600 if st["timeframe"] == "4h" else 3600)
+                                 if gate["ok"] else (pd.DataFrame(), {"waiting_for_predictions": True}))
             extra = [x for x in (trades, teach) if len(x)]
             if extra:
                 data = pd.concat([data, *extra], ignore_index=True)
@@ -393,6 +436,7 @@ class Brain:
                        "model_type": model_type, "components_auc": components, "blend_w_nn": blend_w,
                        "nn_curve": nn_curve, "nn_best_epoch": nn_epochs, "per_symbol": per_symbol,
                        "advisor_value": advisor_value, "teacher_exam": exam, "teacher_trades": teach_info,
+                       "trade_gate": gate,
                        "samples_by_source": {k: int(v) for k, v in labeled["source"].value_counts().items()}}
 
             path = str(config.MODEL_DIR / f"model_{now()}.joblib")
@@ -677,7 +721,7 @@ class Brain:
             rows.append({**{k: f.get(k, np.nan) for k in META_FEATURES}, "win": int(t.pnl > 0)})
             modes.append(t.mode)
         self.status["trades_by_mode"] = {m: modes.count(m) for m in set(modes)}
-        if len(rows) < st["min_trades_for_meta"]:
+        if len(rows) < st["min_trades_for_meta"] or not self.prediction_gate(st)["ok"]:
             with self.lock:
                 self.meta = None
             return
