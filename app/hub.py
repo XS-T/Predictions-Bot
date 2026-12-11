@@ -111,7 +111,9 @@ def summarize_cptb_like(st: dict) -> dict:
     hold = ((model.get("metrics") or {}).get("holdout") or {})
     eng = st.get("engine") or {}
     return {
-        "up": True, "mode": s.get("mode"), "trading": bool(s.get("trading_enabled")) and not s.get("kill_switch"),
+        "up": True, "mode": s.get("mode"),
+        "trading": bool(s.get("trading_enabled")) and not s.get("kill_switch") and not eng.get("trading_locked"),
+        "locked": bool(eng.get("trading_locked")) and s.get("lock_trading_until_proven", True) is not False,
         "trading_enabled": bool(s.get("trading_enabled")), "kill_switch": bool(s.get("kill_switch")),
         "paused_by_check": bool(s.get("guard_pause")), "equity": eq, "day_pnl": (eq - last) if eq is not None and last else None,
         "account_error": acct.get("error"), "positions": len(st.get("positions") or []),
@@ -129,8 +131,10 @@ def summarize_pcbp(st: dict) -> dict:
     acct, ctl, kill = st.get("account") or {}, st.get("control") or {}, st.get("kill_switch") or {}
     models = st.get("models") or {}
     accs = [m.get("rolling_accuracy") for m in models.values() if (m.get("outcomes") or 0) >= 50]
+    locked = bool(models) and not any(m.get("trading_unlocked", True) for m in models.values())
     return {
-        "up": True, "mode": st.get("mode"), "trading": not ctl.get("paused") and not kill.get("on"),
+        "up": True, "mode": st.get("mode"), "trading": not ctl.get("paused") and not kill.get("on") and not locked,
+        "locked": locked,
         "trading_enabled": not ctl.get("paused"), "kill_switch": bool(kill.get("on")),
         "equity": _num(acct.get("equity")), "day_pnl": None, "account_error": acct.get("error"),
         "positions": len(acct.get("positions") or {}), "symbols": st.get("symbols") or [],
@@ -354,6 +358,11 @@ class Monitor:
         if new.get("trading_enabled") != old.get("trading_enabled"):
             alerts.raise_alert("info", bot, "mode", f"{label}: trading {'resumed' if new['trading_enabled'] else 'paused'}",
                                "", cooldown=0)
+        if "locked" in new and "locked" in old and new["locked"] != old["locked"]:
+            alerts.raise_alert("info" if not new["locked"] else "warn", bot, "mode",
+                               f"{label}: trading {'locked' if new['locked'] else 'UNLOCKED'}",
+                               "Its predictions have proven accurate: it can buy now." if not new["locked"] else
+                               "Its predictions no longer pass the checks: no new buys until they do.", cooldown=0)
         if new.get("paused_by_check") and not old.get("paused_by_check"):
             alerts.raise_alert("warn", bot, "validation", f"{label}: live entries paused by a reality check",
                                "Recent predictions were overconfident. See the bot's Checks tab.", cooldown=0)
@@ -383,7 +392,9 @@ class Monitor:
     def check_hub(self):
         st = get_settings()
         acct_mode = st.get("mode")
+        from .engine import engine as hub_engine
         self._changes("hub", {"up": True, "mode": acct_mode, "kill_switch": bool(st.get("kill_switch")),
+                              "locked": bool(hub_engine.status.get("trading_locked")),
                               "trading_enabled": bool(st.get("trading_enabled")),
                               "paused_by_check": bool(st.get("guard_pause"))})
         from .db import Position

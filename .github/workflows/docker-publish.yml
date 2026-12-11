@@ -1,24 +1,43 @@
-# Builds the Docker image on every push to main and publishes it to GitHub Container Registry:
+# Docker image for this bot, published to GitHub Container Registry:
 #   ghcr.io/xs-t/predictions-bot:latest   (amd64 + arm64; GHCR names are always lowercase)
-# Then point HUB_IMAGE at it in the Portainer image stack. If the package is private, add GHCR as a
-# registry in Portainer (Registries > Add > GitHub, with a token that has read:packages).
+# - every push to main: tests, then build and publish :latest and :sha-<commit>
+# - tags v*: also publish :<tag>
+# - every pull request: tests, then a test build (nothing published), so a broken Dockerfile shows up before merging
+# If the package is private, add GHCR as a registry in Portainer (Registries > Add > GitHub, token with read:packages).
 name: docker-publish
 on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
   packages: write
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest -q tests
   build:
+    needs: tests            # never publish an image whose tests fail
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -34,8 +53,8 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: APP_VERSION=${{ github.ref_name }}-${{ github.sha }}

@@ -207,12 +207,17 @@ Settings → **Prediction horizon** sets how far ahead it predicts, which is als
 
 ## How the bot learns from its Alpaca trades
 
+**No trading until the predictions prove accurate.** While the checks below are failing, the bot buys nothing, on paper or live. It keeps predicting, grading and learning from price history, and stops, targets and exits still run on anything it already holds. Switching to live is also refused until they pass.
+- **Where to see it:** the status strip says "trading locked until predictions prove accurate", and the Checks tab and the hub's overview show what it's waiting for.
+- **When it changes:** the log and alerts record each lock and unlock.
+- **Setting:** **No trading until predictions prove accurate** (on by default).
+
 **Predictions first, then trade data.** Closed trades only start teaching once the bot's graded predictions have proven good. That applies to trades as training examples, to the losing-setups filter, and on the Predictions Bot to CPTB's trades too. Three things must all be true:
 - **Enough predictions graded:** 300 by default.
 - **Real skill on unseen data:** the live model's AUC is 0.55 or more.
 - **Honest confidence:** on recent predictions, what it said matches what happened within 10 points, and the trade signals aren't overconfident.
 
-Until then the bot still paper trades and keeps every trade, so they all teach the moment the gate opens. The Learning tab shows what it's still waiting for. Settings: **Predictions first, then trade data** (on/off) and the two thresholds.
+With the trading lockout on (the default), trades only start once the gate opens; with it off, the bot paper trades meanwhile and keeps every trade, so they all teach the moment the gate opens. The Learning tab shows what it's still waiting for. Settings: **Predictions first, then trade data** (on/off) and the two thresholds.
 
 - **Every closed trade** feeds the trade-history (meta) model. A trade counts as a win only if it made money after the fees Alpaca actually charged.
   - Sell fees post at end of day, so when they arrive the bot corrects the trade and re-learns.

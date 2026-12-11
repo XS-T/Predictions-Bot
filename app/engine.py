@@ -338,6 +338,17 @@ class Engine:
     def entries(self, st, preds):
         if not st.get("trading_enabled") or st.get("kill_switch"):
             return  # never opens a position while trading is paused or the kill switch is on, whoever calls it
+        if st.get("lock_trading_until_proven", True):
+            gate = brain.prediction_gate(st)  # predictions first: enough graded, real skill, honest confidence
+            was = self.status.get("trading_locked")
+            self.status["trading_locked"] = not gate["ok"]
+            if not gate["ok"]:
+                if was is not True:
+                    log("Trading locked until predictions prove accurate: " + "; ".join(
+                        f"{c['name']} {c['detail']}" for c in gate["checks"] if not c["ok"]), "warn")
+                return  # exits, stops and targets still run; only new buys wait
+            if was is True:
+                log("Predictions proved accurate: trading unlocked", "trade")
         mode = st["mode"]
         with self.lock:
             open_pos = self.open_positions(mode)

@@ -15,6 +15,7 @@ def _signal(alpaca, i=0, sym="ETH/USD", prob=0.8):
 def _unlimited():
     for k in ("max_total_invested_usd", "max_per_coin_usd", "max_per_trade_usd", "max_daily_spend_usd"):
         set_setting(k, 0)
+    set_setting("lock_trading_until_proven", False)  # order mechanics under test; the lockout is in test_gate.py
 
 
 def test_paper_trade_selftest_passes_every_step(alpaca):
