@@ -6,7 +6,8 @@ from its bar window. This module rebuilds those 12 inputs for a whole series of 
 month of 1-minute bars takes milliseconds) and applies PCBP's own standardisation and weights.
 
 It never writes PCBP's files. The maths mirrors pcbp/features.py::build_features and pcbp/model.py::predict
-(model VERSION 3); tests compare it against PCBP's own code.
+(model VERSION 3), plus pcbp/neural.py for PCBP's online neural network (checkpoint kind "neural": the linear
+path plus y_scale * a tanh network); tests compare it against predictions made by PCBP's own code.
 """
 from __future__ import annotations
 
@@ -54,6 +55,21 @@ class PCBPModel:
                 or self.f_m2.shape != (FEATURE_DIM,) or not np.isfinite(self.w).all()
                 or not np.isfinite(self.f_mean).all() or not np.isfinite(self.f_m2).all() or not math.isfinite(self.b)):
             raise ValueError("PCBP checkpoint has the wrong shape or non-finite values")
+        self.kind = "neural" if d.get("kind") == "neural" else "linear"
+        self.W, self.Bh, self.v, self.y_scale = [], [], None, 0.0
+        if self.kind == "neural":
+            hid = [int(h) for h in d.get("hidden") or []]
+            sizes = [FEATURE_DIM, *hid]
+            self.W = [np.asarray(x, dtype=float) for x in d["W"]]
+            self.Bh = [np.asarray(x, dtype=float) for x in d["Bh"]]
+            self.v = np.asarray(d["v"], dtype=float)
+            self.y_scale = float(d.get("y_scale", 0.0))
+            if (not hid or len(self.W) != len(hid) or len(self.Bh) != len(hid)
+                    or any(w.shape != (a, b) for w, a, b in zip(self.W, sizes, sizes[1:]))
+                    or any(b.shape != (h,) for b, h in zip(self.Bh, hid)) or self.v.shape != (hid[-1],)
+                    or not all(np.isfinite(x).all() for x in (*self.W, *self.Bh, self.v))
+                    or not math.isfinite(self.y_scale)):
+                raise ValueError("PCBP neural checkpoint has the wrong shape or non-finite values")
         st = d.get("stats", {}) or {}
         recent = [int(v) for v in st.get("recent_outcomes", []) if v in (0, 1)]
         hits, misses = int(st.get("directional_hits", 0)), int(st.get("directional_misses", 0))
@@ -62,6 +78,7 @@ class PCBPModel:
             "n_updates": int(st.get("n_updates", 0)), "learning_rate": d.get("lr"), "l2_reg": d.get("l2_reg"),
             "accuracy": hits / (hits + misses) if hits + misses else None,
             "rolling_accuracy": sum(recent) / len(recent) if recent else None, "outcomes": hits + misses,
+            "kind": self.kind, "hidden": [int(h) for h in d.get("hidden") or []] if self.kind == "neural" else [],
         }
 
     def standardise(self, X: np.ndarray) -> np.ndarray:
@@ -70,7 +87,14 @@ class PCBPModel:
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Predicted log return over PCBP's horizon, one per row of raw features."""
-        return self.standardise(X) @ self.w + self.b
+        Z = self.standardise(X)
+        out = Z @ self.w + self.b
+        if self.kind == "neural":
+            H = Z
+            for W, B in zip(self.W, self.Bh):
+                H = np.tanh(H @ W + B)
+            out = out + self.y_scale * (H @ self.v)
+        return out
 
 
 def load_models(data_dir: str | Path) -> dict[str, PCBPModel]:

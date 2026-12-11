@@ -686,6 +686,18 @@ def advisors_status(user: User = Auth):
     rep["value_history"] = [{"version": m.id, "created_at": m.created_at, **((m.metrics or {}).get("advisor_value") or {})}
                             for m in hist if (m.metrics or {}).get("advisor_value")]
     rep["mode"] = st.get("advisor_mode", "auto")
+    # the master: exam results per training run (newest first), graduation, and all three bots' real trades
+    from . import teachers
+    exams = [{"version": m.id, "created_at": m.created_at, "status": m.status, **((m.metrics or {}).get("teacher_exam") or {})}
+             for m in reversed(hist) if (m.metrics or {}).get("teacher_exam")]
+    rep["exams"] = exams[:50]
+    rep["graduation"] = teachers.graduation(exams)
+    rep["teacher_trades"] = (mv.metrics or {}).get("teacher_trades") if mv else None
+    rep["samples_by_source"] = (mv.metrics or {}).get("samples_by_source") if mv else None
+    try:
+        rep["results"] = teachers.results(30, float(st["fee_rate"]) + float(st["slippage"]))
+    except Exception as e:  # noqa: BLE001
+        rep["results"] = {"error": str(e)[:200]}
     return rep
 
 

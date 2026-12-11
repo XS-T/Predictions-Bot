@@ -200,3 +200,4 @@ body:not(.role-admin) .admin-only { display: none !important; }
 #sysSec td, #sysMig td, #pChecks td { white-space: normal; }
 .kpi .s { overflow-wrap: anywhere; }
 @media (max-width: 700px) { #userBtn .role { display: none; } header.topbar .btn { padding: 6px 10px; } }
+#examTbl td { white-space: normal; }

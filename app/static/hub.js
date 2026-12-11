@@ -292,8 +292,9 @@ async function refreshPcbp() {
   const pts = Math.max(0, ...models.map(([, m]) => (m.accuracy_history || []).length));
   $('pAccNote').textContent = !models.length ? 'No models yet' : '50% = coin flip. Each point is the rolling share of recent predictions whose direction was right.' +
     (pts < 3 ? ' PCBP records a point every so many outcomes, so the line fills in as it keeps learning.' : '');
-  $('pModels').innerHTML = '<tr><th>Coin</th><th>Updates</th><th>Direction right (all)</th><th>Recent</th><th>Learning rate</th><th>L2</th></tr>' + (models.map(([k, m]) =>
-    `<tr><td>${esc(k)}</td><td class="num">${(m.n_updates || 0).toLocaleString()}</td><td class="num">${pct(m.directional_accuracy)}</td>
+  $('pModels').innerHTML = '<tr><th>Coin</th><th>Model</th><th>Updates</th><th>Direction right (all)</th><th>Recent</th><th>Learning rate</th><th>L2</th></tr>' + (models.map(([k, m]) =>
+    `<tr><td>${esc(k)}</td><td>${m.kind === 'neural' ? `<span class="pill buy" title="${esc(m.migrated_from ? 'migrated from ' + m.migrated_from : 'trained as a network from the start')}">neural ${esc((m.hidden || []).join('-'))}</span> <span class="muted small">${m.network_share != null ? pct(m.network_share, 0) + ' from the network' : ''}</span>` : '<span class="pill">linear</span>'}</td>
+     <td class="num">${(m.n_updates || 0).toLocaleString()}</td><td class="num">${pct(m.directional_accuracy)}</td>
      <td class="num ${m.rolling_accuracy > .5 ? 'pos' : m.rolling_accuracy < .5 ? 'neg' : ''}">${pct(m.rolling_accuracy)}</td><td class="num">${(+m.learning_rate).toExponential(2)}</td><td class="num">${(+m.l2_reg).toExponential(1)}</td></tr>`).join('')
     || '<tr><td class="muted">No models yet</td></tr>');
   $('pPos2').innerHTML = '<tr><th>Coin</th><th>Qty</th><th></th></tr>' + (Object.entries(a.positions || {}).map(([k, v]) =>
