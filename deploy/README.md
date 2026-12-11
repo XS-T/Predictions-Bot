@@ -23,17 +23,17 @@ Files:
 
 ---
 
-## Before you deploy: image versions
+## Images
 
-The stack needs images that include the hub's control APIs:
+| Service | Image | Built from |
+|---|---|---|
+| `hub`, `migrate` | `ghcr.io/xs-t/predictions-bot:latest` | this repo, `main` |
+| `cptb` | `ghcr.io/xs-t/crypto-bot:latest` | XS-T/CPTB, `master` |
+| `pcbp` | `ghcr.io/xs-t/pcbp:latest` | XS-T/PCBP, `main` |
 
-| Image | Needs |
-|---|---|
-| `ghcr.io/xs-t/crypto-bot` | CPTB built from the change that adds `HEADLESS` and `INTERNAL_TOKEN` |
-| `ghcr.io/xs-t/pcbp` | PCBP built from the change that adds the control API (`PCBP_API_PORT`) |
-| `ghcr.io/xs-t/predictions-bot` | this repo |
+Each repo's GitHub Action runs its tests first, then publishes `:latest` from the default branch; pull requests only do a test build. After merging a change in any repo, wait for its Action to finish (green tick), then update the stack with **Re-pull image** ticked. Override any image with `HUB_IMAGE`, `CPTB_IMAGE` or `PCBP_IMAGE`.
 
-Merge those changes in CPTB and PCBP first, and wait for their GitHub Actions to publish new images. An older CPTB image ignores `HEADLESS`, and an older PCBP image has no control API, so the hub would show them as not answering.
+Use images from the same period for all three. The hub reads CPTB's and PCBP's data and model formats, so a much older CPTB or PCBP image may show as not answering or as failing checks.
 
 ---
 
@@ -55,7 +55,10 @@ Steps:
 4. **Deploy this stack** with `OLD_CPTB_VOLUME` (and `OLD_HUB_VOLUME` if needed) set. `OLD_PCBP_VOLUME` already defaults to `pcbp_data`.
 5. **Check the result** on the dashboard's System page, or in the `migrate` container's logs: each bot should say `copied … files`, `kept existing data` or `fresh start`.
 
-**Inside each bot, existing databases upgrade themselves:** CPTB and the Predictions Bot add any missing columns on start and keep all rows; PCBP reads its older model formats. Existing hub accounts become admins and are asked to set up 2FA at their next sign-in.
+**Inside each bot, existing data upgrades itself:**
+- **CPTB and the Predictions Bot** add any missing database columns on start and keep all rows. Existing models keep working on the inputs they were trained on.
+- **PCBP** upgrades older model checkpoints (linear → neural network, 12 → 52 inputs), each copied first to `models/backup/` in its volume. The upgraded model predicts exactly what the old one did, then keeps learning.
+- **Existing hub accounts** become admins and are asked to set up 2FA at their next sign-in.
 
 **Prefer to keep using an old volume in place?** Set `CPTB_VOLUME=<old name>` (or `PCBP_VOLUME=pcbp_data`). The migrate step sees data there and leaves it alone.
 
@@ -77,6 +80,12 @@ Steps:
    - **Alerts** page: add your Discord webhook and/or email, and press **Send a test alert**.
    - **Users** page: add accounts for anyone else (viewer or admin).
    - **System** page: press **Back up now** once to confirm backups work.
+   - **Each bot's Settings:** press **Run paper trade test** (Predictions Bot and CPTB) to confirm orders reach Alpaca.
+
+**What the first days look like:**
+- **Downloads:** CPTB and the Predictions Bot fetch every hourly bar Alpaca has, train, then download all 1-minute history in the background (roughly 150–250 MB per coin, per bot) and retrain once it's done. The status strip on each bot's page shows progress.
+- **No trades at first is normal.** Every bot is locked until its predictions prove accurate: 300+ graded predictions with AUC 0.55+ and honest confidence for the Predictions Bot and CPTB (days to weeks on hourly and 4-hour candles), and 1,000 graded predictions at 53%+ per coin for PCBP (about 17 hours). The overview shows each bot as "locked" with what it's waiting for, and you get an alert when one unlocks.
+- **The Teachers tab** will say "not enough data" for a while; the teacher history grows every hour all three run.
 
 Match these to your Traefik:
 
