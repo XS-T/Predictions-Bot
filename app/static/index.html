@@ -61,7 +61,7 @@
       <button data-tab="trades">Trades</button>
       <button data-tab="predictions">Predictions</button>
       <button data-tab="learning">Learning</button>
-      <button data-tab="advisors" id="advTabBtn">Advisors</button>
+      <button data-tab="advisors" id="advTabBtn">Teachers</button>
       <button data-tab="settings">Settings</button>
       <button data-tab="checks">Checks</button>
       <button data-tab="logs">Logs</button>
@@ -202,7 +202,16 @@
 
   <!-- ADVISORS: learning from CPTB and PCBP -->
   <section class="tab" id="tab-advisors">
-    <div class="grid kpis" id="advKpis"></div>
+    <div class="card" id="masterCard"><div class="row between"><h3>The master model: learning from its teachers</h3><span id="gradBadge"></span></div>
+      <p class="muted small" style="margin:0 0 10px">CPTB and PCBP keep running and learning on their own Alpaca accounts. This bot learns from their opinions at every candle, their track records, and CPTB's real closed trades. Every training run holds an exam on unseen data, graded on this bot's own definition of a win: the master on its own, the master with their inputs, and each teacher alone, each only on the hours it had an opinion. The master <b>graduates</b> when it beats both teachers on its own several runs in a row; the teachers keep teaching either way.</p>
+      <div class="grid halves">
+        <div><div class="muted small" style="margin-bottom:4px">Exam AUC per training run (higher = better; 0.5 = coin flip)</div><div class="chart-box" style="height:240px"><canvas id="examChart"></canvas></div></div>
+        <div><div class="tbl"><table id="examTbl"></table></div><p class="muted small" id="examNote"></p></div>
+      </div>
+      <h3 style="margin-top:14px">Real trades, last 30 days (each bot on its own Alpaca account)</h3>
+      <div class="tbl"><table id="resTbl"></table></div>
+      <p class="muted small" id="sampleNote" style="margin:8px 0 0"></p></div>
+    <div class="grid kpis" id="advKpis" style="margin-top:14px"></div>
     <div class="card" style="margin-top:14px"><h3>Are the other bots worth listening to?</h3>
       <p class="muted" style="font-size:12px;margin:0 0 10px">Every training run trains the same quick model twice on the same rows, with and without CPTB's and PCBP's opinions, and scores both on recent data neither has seen (AUC: 0.5 = coin flip, higher = better at telling winning trades from losing ones). Measured on the hours where at least one advisor had something to say. In <b>auto</b> mode a model version only uses the advisors while they help.</p>
       <div class="chart-box" style="height:240px"><canvas id="advChart"></canvas></div>

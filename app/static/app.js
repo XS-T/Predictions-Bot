@@ -112,6 +112,7 @@ const FIELDS = [
   ['model_type', 'Model', ['ensemble', 'neural', 'gbm'], 'ensemble = neural network + gradient-boosted trees, blend learned from data'],
   ['timeframe', 'Timeframe', ['1h', '4h'], 'Candle size the model trades on'],
   ['advisor_mode', 'Learn from CPTB & PCBP', ['auto', 'always', 'off'], 'auto = use their opinions only while they help on unseen data (re-tested every training run)'],
+  ['learn_from_teacher_trades', 'Learn from CPTB\'s real trades', 'bool', 'Its closed trades on its own Alpaca account become training examples'],
   ['use_cptb', 'Read CPTB', 'bool', 'Its predictions, track record and current model (read-only)'],
   ['use_pcbp', 'Read PCBP', 'bool', 'Its models, run on short candles from Alpaca (read-only)'],
   ['pcbp_history_days', 'Short-candle history for PCBP (days)', 'number', 'How far back PCBP\'s view is rebuilt (2–365)'],
@@ -282,9 +283,46 @@ const advChart = new Chart($('advChart'), {type: 'line', data: {datasets: [
     scales: {x: {type: 'linear', title: {display: true, text: 'model version'}, ticks: {precision: 0, stepSize: 1}},
              y: {title: {display: true, text: 'AUC on unseen data'}, ticks: {callback: v => (+v).toFixed(3)}}},
     plugins: {legend: {position: 'bottom'}, tooltip: {callbacks: {label: c => `${c.dataset.label}: ${c.parsed.y.toFixed(3)}`}}}}});
+const examChart = new Chart($('examChart'), {type: 'line', data: {datasets: [
+    Object.assign(lineDs('Master on its own', C.blend), {pointRadius: 4}), Object.assign(lineDs('Master with teachers', C.auc), {pointRadius: 4}),
+    Object.assign(lineDs('CPTB alone', C.gbm), {pointRadius: 4, borderDash: [5, 4]}), Object.assign(lineDs('PCBP alone', C.neural), {pointRadius: 4, borderDash: [5, 4]})]},
+  options: {maintainAspectRatio: false, animation: false, parsing: false, interaction: {mode: 'index', intersect: false},
+    scales: {x: {type: 'linear', title: {display: true, text: 'model version'}, ticks: {precision: 0, stepSize: 1}},
+             y: {ticks: {callback: v => (+v).toFixed(3)}}},
+    plugins: {legend: {position: 'bottom'}, tooltip: {callbacks: {label: c => `${c.dataset.label}: ${c.parsed.y.toFixed(3)}`}}}}});
+function renderMaster(a) {
+  const ex = (a.exams || []).filter(e => !e.error), g = a.graduation || {};
+  $('gradBadge').innerHTML = g.graduated ? '<span class="pill win">graduated: beats both teachers on its own</span>'
+    : `<span class="pill">${g.streak || 0} of ${g.needed || 3} exams passed in a row</span>`;
+  const asc = ex.slice().reverse(), pt = (f) => asc.filter(e => f(e) != null).map(e => ({x: e.version, y: f(e)}));
+  examChart.data.datasets[0].data = pt(e => e.master_alone); examChart.data.datasets[1].data = pt(e => e.master_with_teachers);
+  examChart.data.datasets[2].data = pt(e => e.teachers?.cptb?.teacher); examChart.data.datasets[3].data = pt(e => e.teachers?.pcbp?.teacher);
+  examChart.update();
+  const L = ex[0], f3 = (v) => v == null ? '—' : (+v).toFixed(3);
+  $('examTbl').innerHTML = !L ? '<tr><td class="muted">The first exam runs at the next training run.</td></tr>'
+    : `<tr><th>Latest exam (v${L.version})</th><th>Teacher alone</th><th>Master alone</th><th>Master + teachers</th><th></th></tr>` +
+      ['cptb', 'pcbp'].map(k => { const t = L.teachers?.[k] || {};
+        return `<tr><td>${k === 'cptb' ? 'CPTB' : 'PCBP'} hours <span class="muted small">(${t.rows || 0})</span></td><td class="num">${f3(t.teacher)}</td>
+          <td class="num">${f3(t.master_alone)}</td><td class="num">${f3(t.master_with_teachers)}</td>
+          <td>${t.master_beats_teacher == null ? `<span class="muted small">${esc(t.note || '')}</span>` : t.master_beats_teacher ? '<span class="pill win">master ahead</span>' : '<span class="pill loss">teacher ahead</span>'}</td></tr>`; }).join('') +
+      `<tr><td>All unseen hours <span class="muted small">(${L.rows})</span></td><td></td><td class="num">${f3(L.master_alone)}</td><td class="num">${f3(L.master_with_teachers)}</td><td class="muted small">deployed model: ${f3(L.master)}</td></tr>`;
+  $('examNote').textContent = g.rule ? `Graduation rule: ${g.rule}.` : '';
+  const R = (a.results || {}).bots || {}, nm = {hub: 'Predictions Bot (master)', cptb: 'CPTB', pcbp: 'PCBP'};
+  $('resTbl').innerHTML = '<tr><th>Bot</th><th>Closed trades</th><th>Win rate</th><th>Avg net per trade</th><th>Total P&amp;L</th><th>Avg hold</th></tr>' +
+    ['hub', 'cptb', 'pcbp'].map(k => { const r = R[k] || {};
+      return `<tr><td>${nm[k]}</td><td class="num">${r.n ?? 0}</td><td class="num">${r.n ? pct(r.win_rate) : '—'}</td>
+        <td class="num ${cls(r.avg_net)}">${r.n ? pct(r.avg_net, 2) : '—'}</td><td class="num ${cls(r.total_pnl)}">${r.n ? usd(r.total_pnl) : '—'}</td>
+        <td class="num">${r.n ? r.avg_hold_h + 'h' : '—'}</td></tr>`; }).join('') +
+    '<tr><td colspan="6" class="muted small" style="border:0">PCBP\'s journal has no fees, so its results use this bot\'s Alpaca fee + spread estimate.</td></tr>';
+  const tt = a.teacher_trades || {}, sb = a.samples_by_source || {};
+  const n = (k) => (sb[k] || 0).toLocaleString();
+  $('sampleNote').textContent = a.samples_by_source ? `Current model learned from ${n('candle')} candles, ${(+(sb.trade_paper || 0) + +(sb.trade_live || 0)).toLocaleString()} of its own trades and ` +
+    `${(+(sb.teacher_cptb_paper || 0) + +(sb.teacher_cptb_live || 0)).toLocaleString()} of CPTB's real trades (of ${tt.cptb_trades_seen ?? 0} closed). PCBP's trades last minutes, not the master's horizon, so they're on the scoreboard but not used as lessons.` : '';
+}
 const yesNo = (ok, good, bad) => ok ? `<span class="pill win">${good}</span>` : `<span class="pill loss">${bad}</span>`;
 async function refreshAdvisors() {
   const a = await api('/api/advisors');
+  renderMaster(a);
   const v = a.value || {};
   const verdict = v.helps == null ? (v.note ? 'not enough data yet' : '—') : v.helps ? 'yes, they help' : 'not yet';
   const live = Object.values(a.coins).reduce((n, c) => n + c.live_signals, 0);
@@ -318,7 +356,7 @@ async function refreshAdvisors() {
   $('advPcbp').innerHTML = !P.enabled ? '<p class="muted">Turned off in Settings.</p>' : !P.ok
     ? `<p class="neg" style="font-size:13px">${esc(P.error || 'not readable')}</p><p class="muted" style="font-size:12px">Mount PCBP's data volume read-only at <code>${esc(P.path)}</code>, and run this container as user 900 so it can read PCBP's files (see the deploy guide).</p>`
     : '<div class="tbl"><table><tr><th>Model</th><th>Learned from</th><th>Right: all / last 200</th><th>Saved</th></tr>' + Object.entries(P.models).map(([s, m]) =>
-      `<tr><td>${sym(s)}</td><td class="num">${(m.n_updates || 0).toLocaleString()} outcomes</td><td class="num">${pct(m.accuracy, 1)} / ${pct(m.rolling_accuracy, 1)}</td><td class="muted">${dt(m.saved_at)}</td></tr>`).join('') +
+      `<tr><td>${sym(s)} <span class="pill ${m.kind === 'neural' ? 'buy' : ''}">${m.kind === 'neural' ? 'neural ' + esc((m.hidden || []).join('-')) : 'linear'}</span></td><td class="num">${(m.n_updates || 0).toLocaleString()} outcomes</td><td class="num">${pct(m.accuracy, 1)} / ${pct(m.rolling_accuracy, 1)}</td><td class="muted">${dt(m.saved_at)}</td></tr>`).join('') +
       `</table></div><p class="muted" style="font-size:12px;margin-top:8px">Read-only from <code>${esc(P.path)}</code>. ${esc(P.interval)} candles, predicting ${esc(P.horizon_bars)} candles ahead.</p>`;
 }
 
@@ -659,7 +697,7 @@ function resetWorkspace() {
   $('setForm').innerHTML = ''; $('brSym').innerHTML = '';
   ['sigTbl', 'posTbl', 'tradeTbl', 'symTbl', 'reasonTbl', 'ordTbl', 'predTbl', 'modelTbl', 'coinTbl', 'coinLimTbl', 'horizonTbl',
    'coinChecks', 'brTbl', 'checkLog', 'tradeKpis', 'predKpis', 'checkKpis', 'loops', 'log'].forEach(id => { const el = $(id); if (el) el.innerHTML = ''; });
-  for (const c of [eqChart, calChart, nnLossChart, nnAucChart, histChart]) {
+  for (const c of [eqChart, calChart, nnLossChart, nnAucChart, histChart, examChart]) {
     c.data.labels = []; c.data.datasets.forEach((d, i) => { if (!(c === calChart && i === 0)) d.data = []; }); c.update();
   }
   ['kEquity', 'kCash', 'kOpen', 'kReal', 'kWin', 'kSpend', 'kHit'].forEach(id => $(id).textContent = '—');

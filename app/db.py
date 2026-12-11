@@ -278,6 +278,7 @@ DEFAULT_SETTINGS = {
     # backups
     "backup_hour": 3,                 # local hour for the daily backup
     "backup_keep_days": 14,
+    "learn_from_teacher_trades": True, # CPTB's real closed trades become training examples for this bot
     "advisor_mode": "auto",           # auto: use advisors only while they help on unseen data | always | off
     "use_cptb": True,                 # read CPTB's predictions/model as inputs
     "use_pcbp": True,                 # read PCBP's models as inputs

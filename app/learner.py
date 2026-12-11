@@ -25,6 +25,7 @@ from sqlalchemy import select
 
 from . import config
 from .db import ModelVersion, Prediction, Trade, get_settings, log, now, session, set_setting
+from . import teachers
 from .advisors import ALL_FEATURES, attach as attach_advisors
 from .features import (FEATURES, add_realistic_labels, build_features, label_signature, round_trip_cost,
                        simulate_trades)
@@ -152,6 +153,7 @@ class Brain:
             plain = GBM().fit(fit_part[FEATURES], fit_part["y"], sample_weight=w)
             advised = GBM().fit(fit_part[ALL_FEATURES], fit_part["y"], sample_weight=w)
             pa, pb = plain.predict_proba(hold)[:, 1], advised.predict_proba(hold)[:, 1]
+            out["_preds"] = (pa, pb)  # for the teachers' exam (not stored)
             y = hold["y"].to_numpy()
             out["auc_without"] = round(float(roc_auc_score(y, pa)), 4)
             out["auc_with"] = round(float(roc_auc_score(y, pb)), 4)
@@ -211,8 +213,11 @@ class Brain:
                 self.status["last_result"] = {"ok": False, "msg": msg, "ts": int(time.time())}
                 return {"ok": False, "msg": msg}
             trades = self.trade_samples(st)
-            if len(trades):
-                data = pd.concat([data, trades], ignore_index=True)
+            # the teachers' real trades on their own Alpaca accounts (CPTB's), seen through this bot's features
+            teach, teach_info = teachers.teacher_trade_samples(data, st, 4 * 3600 if st["timeframe"] == "4h" else 3600)
+            extra = [x for x in (trades, teach) if len(x)]
+            if extra:
+                data = pd.concat([data, *extra], ignore_index=True)
             labeled = data.dropna(subset=["y"]).sort_values("ts").reset_index(drop=True)
             n_trade_rows = int((labeled["source"] != "candle").sum())
             if len(labeled) < 2000:
@@ -240,7 +245,8 @@ class Brain:
                 age_days = (df["ts"].max() - df["ts"]) / 86400
                 w = 0.5 ** (age_days / st["recency_half_life_days"])
                 # real trades carry real execution: paper counts 3x, live 6x a candle sample
-                mult = df["source"].map({"trade_paper": 3.0, "trade_live": 6.0}).fillna(1.0)
+                mult = df["source"].map({"trade_paper": 3.0, "trade_live": 6.0,
+                                         "teacher_cptb_paper": 2.0, "teacher_cptb_live": 4.0}).fillna(1.0)
                 return (w * mult).to_numpy()
 
             model_type = st.get("model_type", "ensemble")
@@ -308,6 +314,14 @@ class Brain:
 
             cost_actual = 0.0  # fwd_ret is already the net result after fees, spread, stops and targets
             ph = challenger.predict_proba(hold)[:, 1]
+            # the exam: master alone vs with the teachers vs each teacher alone, same unseen candles
+            exam = None
+            preds = advisor_value.pop("_preds", None)
+            if preds is not None:
+                try:
+                    exam = teachers.exam(hold, preds[0], preds[1], ph)
+                except Exception as e:  # noqa: BLE001  (grading must never break training)
+                    exam = {"error": f"{type(e).__name__}: {e}"}
             cm = self.evaluate(ph, hold["y"].values, hold["fwd_ret"].values, cost_actual, st["entry_threshold"])
             per_symbol = {}  # each coin's own exam result (used by the coin picker)
             for sym in hold["symbol"].unique():
@@ -378,7 +392,8 @@ class Brain:
                        "seconds": round(time.time() - t0, 1),
                        "model_type": model_type, "components_auc": components, "blend_w_nn": blend_w,
                        "nn_curve": nn_curve, "nn_best_epoch": nn_epochs, "per_symbol": per_symbol,
-                       "advisor_value": advisor_value}
+                       "advisor_value": advisor_value, "teacher_exam": exam, "teacher_trades": teach_info,
+                       "samples_by_source": {k: int(v) for k, v in labeled["source"].value_counts().items()}}
 
             path = str(config.MODEL_DIR / f"model_{now()}.joblib")
             if promote:

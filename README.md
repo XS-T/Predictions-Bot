@@ -30,6 +30,17 @@ It also gets whether the two agree. From those plus its own technical inputs, th
 
 **Hourly candles, 1-day horizon by default.** It decides every hour, using CPTB's latest 4-hour view and PCBP's last hour of 1-minute calls. The horizon is configurable, and the horizon check below still applies.
 
+### The master model: learning from its teachers
+
+CPTB and PCBP keep running, each self-learning on its own Alpaca account. CPTB uses a neural network plus trees; PCBP uses an online neural network. This bot is the **master**: it learns from everything they do.
+- **Their opinions** at every candle, plus their track records, so it learns when to trust each one.
+- **CPTB's real closed trades** as training examples. Each one gets the market as this bot saw it when CPTB bought, labelled by what the trade really earned after CPTB's own fills and fees. They count 2× (paper) or 4× (live) a candle.
+  - PCBP's trades last minutes, not the master's horizon, so they appear on the results table but aren't used as lessons.
+- **An exam every training run:** on unseen data, graded on this bot's own definition of a win. It compares the master on its own, the master with the teachers' inputs, and each teacher alone, each teacher only on the hours it had an opinion.
+- **Graduation:** after the master on its own beats both teachers by 0.005 AUC or more in 3 runs in a row. The teachers keep teaching either way.
+
+The **Teachers** tab shows the exam per model version, the graduation streak, and all three bots' real trades over the last 30 days. Settings → **Learn from CPTB's real trades** turns the trade lessons off.
+
 ### One dashboard and one stack for all three bots: this bot is the hub
 
 **The dashboard** at `https://BOT_DOMAIN/` controls the Predictions Bot, CPTB and PCBP:
