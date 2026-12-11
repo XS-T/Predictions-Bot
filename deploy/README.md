@@ -1,111 +1,86 @@
-# Deploying on Portainer (with or without Traefik)
+# Deploying all three bots as one stack
 
-Pick one row:
+One stack runs everything:
 
-| Your setup | How the image gets built | Stack file |
+| Service | What it is | Reachable from |
 |---|---|---|
-| Portainer | Portainer builds it from your Git repo | `deploy/portainer/stack-git.yml` |
-| Portainer | Prebuilt image (GHCR or built on the host) | `deploy/portainer/stack-image.yml` |
-| Portainer + Traefik | Portainer builds it from your Git repo | `deploy/portainer-traefik/stack-git.yml` |
-| Portainer + Traefik | Prebuilt image | `deploy/portainer-traefik/stack-image.yml` |
+| `hub` | **Predictions Bot**, the hub. The only container on Traefik. | `https://BOT_DOMAIN/` |
+| `cptb` | CPTB crypto bot | `https://BOT_DOMAIN/cptb/`, through the hub |
+| `pcbp` | PCBP | `https://BOT_DOMAIN/pcbp/`, through the hub |
+| `migrate` | Runs once before the bots start: brings existing data across | (exits when done) |
 
-Every stack:
-- keeps the bot's data (database, models, secret key) in a named volume, `predictions-bot-data`, so it survives redeploys and updates;
-- has a health check (`/healthz`), so Portainer shows the container as healthy or unhealthy;
-- reads all settings from Portainer's stack environment variables. A template with every variable is in `deploy/stack.env.example`.
+- **CPTB and PCBP have no Traefik configuration and publish no ports.** They sit on a private Docker network called `bots`. The hub reaches them there by name (`http://cptb:8000`, `http://pcbp:8501`), serves their dashboards under `/cptb/` and `/pcbp/`, and reads their data volumes read-only to learn from them.
+- **You log in to the hub first.** PCBP's dashboard has no login of its own, so the hub's login is what protects it. CPTB still asks for its own login as well. The hub never passes its own login cookie on to the other bots.
+- **The hub's header links to both dashboards,** with a green dot when each one is up.
 
-Required variables: `ADMIN_PASSWORD`, `ALPACA_PAPER_KEY`, `ALPACA_PAPER_SECRET`, `CPTB_VOLUME`. Traefik stacks also need `BOT_DOMAIN`.
-
-## Before you deploy
-
-1. **Deploy CPTB and PCBP first.** This bot reads their data volumes, so both must exist on the same Docker host.
-2. **Give it its own Alpaca paper account.** In Alpaca's account menu, open another paper account and generate keys there. If two bots share an account they see, and may sell, each other's coins.
-3. **Find CPTB's volume name.** Portainer → **Volumes**. CPTB's stacks call it `crypto-bot-data`, so Portainer names it `<CPTB stack name>_crypto-bot-data` (e.g. `cptb_crypto-bot-data`). Put that in `CPTB_VOLUME`.
-4. **PCBP's volume** is named `pcbp_data` by its own stacks, which is the default for `PCBP_VOLUME`.
-5. **PCBP's candle size and horizon** aren't stored in its volume. If you changed `bar_interval` or `horizon_bars` in PCBP's `config.yaml`, set `PCBP_BAR_INTERVAL` / `PCBP_HORIZON_BARS` to match (defaults: `1Min`, `5`).
-
-How it reads them safely:
-- Both volumes are mounted **read-only** (`:ro`), and declared **external**, so removing this stack, even with "remove volumes", never deletes them.
-- The container runs as **user 900**, the same user PCBP runs as, because PCBP saves its model files readable only by their owner. CPTB's files are readable by anyone.
-- CPTB's database is read without locking it; it works whether CPTB is running, stopped or restarting.
-- If either bot's volume is missing or unreadable, this bot keeps running without that advisor and the **Advisors** tab says why.
+Files:
+- `deploy/stack.yml` — Portainer **Web editor**, all three from published images (recommended)
+- `deploy/stack-git.yml` — Portainer **Repository** stack; the hub is built from this repo
+- `docker-compose.yml` — the same from the command line
+- `deploy/stack.env.example` — every variable, with explanations
 
 ---
 
-## Option A: build from your Git repo (easiest)
+## Moving from separate stacks (your existing data)
 
-1. Push this project to a GitHub repo. It can be private.
-2. In Portainer: **Stacks → Add stack** → name it `predictions-bot` → **Repository**.
-   - Repository URL: `https://github.com/XS-T/Predictions-Bot`
-   - Reference: `refs/heads/main`
-   - Compose path: `deploy/portainer/stack-git.yml`, or `deploy/portainer-traefik/stack-git.yml` for Traefik
-   - For a private repo: turn on **Authentication** and use a GitHub token with repo read access.
-3. Under **Environment variables**, click **Load variables from .env file** and upload your filled-in copy of `deploy/stack.env.example`, or add the variables one by one.
-4. **Deploy the stack.** The first build takes a few minutes, mostly installing pandas and scikit-learn.
-5. Optional: turn on **GitOps updates** (polling or webhook), so pushing to `main` redeploys automatically.
+Your CPTB and PCBP data lives in their old volumes (CPTB's is usually `<stack name>_crypto-bot-data`, PCBP's is `pcbp_data`). The `migrate` step copies each one into this stack **once**:
 
-## Option B: prebuilt image
+- **The originals are never changed.** They're mounted read-only, so they stay as a backup until you delete them yourself.
+- **Databases are copied consistently.** It uses SQLite's own backup method, then checks the copy table by table, row counts included. Other files keep their owner and permissions.
+- **Nothing half-copied is ever used.** The copy is built in a temporary folder and only moved into place once it's complete and checked. If anything fails, the bots don't start, the log says why, and the next deploy tries again from scratch.
+- **It never overwrites.** If this stack's volume for a bot already has data, it's left exactly as it is, so redeploying is always safe.
+- **It won't copy from a running bot.** If the old CPTB or PCBP still looks active (files changed in the last two minutes), it stops with a message, because two copies of a bot must never trade at the same time.
+- **A record of each migration** (files, sizes, database checks) is kept in the hub's volume under `.migration/`.
 
-**Option B1: GitHub builds it for you.** `.github/workflows/docker-publish.yml` builds `ghcr.io/xs-t/predictions-bot:latest` (amd64 + arm64) on every push to `main`. GHCR image names are always lowercase.
+Steps:
+1. **Note the old volume names:** Portainer → **Volumes**.
+2. **Stop the old CPTB and PCBP stacks** (and the Predictions Bot's, if you ran it on its own). Use **Stop**, or remove the stack **without** removing its volumes.
+3. **Wait two minutes,** so the activity check sees they've stopped.
+4. **Deploy this stack** with `OLD_CPTB_VOLUME` (and `OLD_HUB_VOLUME` if needed) set. `OLD_PCBP_VOLUME` already defaults to `pcbp_data`.
+5. **Check the result:** open the `migrate` container's logs. Each bot should say `copied … files`, `already has data` or `fresh start`. Then check that each dashboard shows its history.
 
-1. Push to GitHub, then wait for the **docker-publish** action to finish (Actions tab, green tick).
-2. **A private repo makes a private image.** If Portainer already pulls your other private GHCR images, skip this step. Otherwise do one of these:
-   - **Give Portainer a login (keeps it private):**
-     1. On GitHub: Settings → Developer settings → Personal access tokens → **Tokens (classic)** → Generate new token (classic). Tick only `read:packages`. GitHub Packages don't accept fine-grained tokens.
-     2. In Portainer: **Registries → Add registry → Custom registry**. Name it `GHCR`, set the registry URL to `ghcr.io`, and turn on authentication. Username: `XS-T`. Password: the token. Save. (Newer Portainer versions also offer a **GitHub** registry type; use the same username and token.)
-   - **Or make the image public:** GitHub → your profile → **Packages → predictions-bot → Package settings → Change visibility → Public**. The code stays private; only the built image becomes pullable by anyone.
-3. **Stacks → Add stack → Web editor.** Paste `deploy/portainer/stack-image.yml` (or the `-traefik` one). `BOT_IMAGE` already defaults to `ghcr.io/xs-t/predictions-bot:latest`.
-4. To update later: open the stack, click **Update the stack**, and tick **Re-pull image**. Or set `PULL_POLICY=always`.
+**Inside each bot, existing databases upgrade themselves:**
+- **CPTB and the Predictions Bot** add any missing columns on start and keep all rows.
+- **PCBP** reads its older model formats.
 
-**"error from registry: unauthorized"** means GHCR refused the pull. GHCR gives the same answer for an image name that doesn't exist, so check, in this order:
-1. `BOT_IMAGE` is exactly `ghcr.io/xs-t/predictions-bot:latest`. Older copies of these stack files defaulted to the placeholder `ghcr.io/your-github-user/...`, which always fails this way.
-2. The docker-publish action has finished (Actions tab, green tick).
-3. Portainer can see the image: if it already pulls your other private GHCR images, it can pull this one too; otherwise do step 2 above.
-4. The token has `read:packages` and is a classic token, not a fine-grained one.
+**Prefer to keep using an old volume in place?** Set `CPTB_VOLUME=<old name>` (or `PCBP_VOLUME=pcbp_data`). The migrate step sees data there and leaves it alone.
 
-**Option B2: build on the Portainer host.** Copy the project to the server and run `sh deploy/build-image.sh` there. Then use the image stack with `BOT_IMAGE=predictions-bot:latest`.
+**Rolling back:** stop this stack and start the old one again. Its volume was never touched.
+
+**Once you've checked everything,** you can delete the old volumes yourself. Until then they're your backup. Note that `docker compose down -v` on this stack would remove them as well.
 
 ---
 
-## Plain Portainer (no Traefik)
+## Deploy (Portainer + Traefik)
 
-The dashboard is on `http://<server-ip>:8002`. Change the port with `BOT_PORT`.
+1. **Alpaca:** each trading bot needs its own paper account (CPTB, Predictions Bot, and PCBP if it trades). In Alpaca's account menu, open another paper account for each and generate keys there.
+2. **Images:** the defaults are `ghcr.io/xs-t/predictions-bot`, `ghcr.io/xs-t/crypto-bot` and `ghcr.io/xs-t/pcbp`, built by each repo's GitHub Action. A private repo's image needs Portainer to have a GHCR login (Registries → Add registry → `ghcr.io`, your GitHub user, a classic token with `read:packages`), or the package made public. **"unauthorized"** on deploy means one of the images couldn't be pulled: check the name first, then the login.
+3. **Portainer:** Stacks → Add stack → **Web editor** → paste `deploy/stack.yml`.
+4. **Environment variables:** upload a filled-in `deploy/stack.env.example`. Required: `BOT_DOMAIN`, `HUB_ADMIN_PASSWORD`, `CPTB_ALPACA_PAPER_KEY/SECRET`, `HUB_ALPACA_PAPER_KEY/SECRET`. PCBP's keys are optional; without them it runs its simulator.
+5. **Deploy.** `migrate` runs and exits, then the three bots start.
+6. **Open `https://BOT_DOMAIN/`,** log in, and use the **CPTB ↗** / **PCBP ↗** links in the header.
 
-That's plain HTTP, so keep it on your home LAN or reach it over a VPN or SSH tunnel. Don't port-forward it to the internet. For access from outside, use the Traefik version.
-
-## Portainer + Traefik
-
-The stack publishes **no ports**. Traefik reaches the container over its Docker network, and serves the dashboard over HTTPS at `https://BOT_DOMAIN`.
-
-Match these four variables to your Traefik setup:
+Match these to your Traefik:
 
 | Variable | Default | How to find yours |
 |---|---|---|
-| `BOT_DOMAIN` | (required) | A DNS name that points at your Traefik host, different from CPTB's, e.g. `predictions.yourdomain.com` |
-| `TRAEFIK_NETWORK` | `traefik` | `docker network ls`. It's the network your Traefik container is on (in Portainer: Containers → traefik → Networks) |
-| `TRAEFIK_ENTRYPOINT` | `websecure` | Your Traefik static config: the HTTPS entrypoint (`entryPoints.<name>.address: ":443"`) |
-| `TRAEFIK_CERTRESOLVER` | `letsencrypt` | Your Traefik static config: `certificatesResolvers.<name>` |
+| `BOT_DOMAIN` | (required) | A DNS name pointing at your Traefik host |
+| `TRAEFIK_NETWORK` | `traefik` | `docker network ls`; the network your Traefik container is on |
+| `TRAEFIK_ENTRYPOINT` | `websecure` | Traefik static config: the HTTPS entrypoint |
+| `TRAEFIK_CERTRESOLVER` | `letsencrypt` | Traefik static config: `certificatesResolvers.<name>` |
 
-What the stack adds:
-- `Host()` routing on your domain;
-- TLS through your certificate resolver;
-- security headers (HSTS, no framing, nosniff);
-- secure-only login cookies (`COOKIE_SECURE=true`);
-- real client IPs passed through from Traefik, so the login rate limit and logs see the actual visitor (`FORWARDED_ALLOW_IPS=*`, which is safe here because only Traefik can reach the container).
+The hub gets HSTS, nosniff and no-framing headers, secure-only cookies, and real client IPs from Traefik. CPTB gets the visitor's IP from the hub, so its login rate limit still works.
 
-**LAN-only Traefik without certificates.** In the stack file, delete the two `tls` label lines and set `TRAEFIK_ENTRYPOINT` to your HTTP entrypoint (usually `web`). Then also change `COOKIE_SECURE: "true"` to `"false"`, or logins won't stick over plain HTTP.
-
-**Traefik that sets the certificate resolver on the entrypoint** (`entryPoints.websecure.http.tls.certResolver`). Set `TRAEFIK_CERTRESOLVER` to that same name. That's harmless, or you can delete the `certresolver` label line.
+**Updating:** set `PULL_POLICY=always` (or tick **Re-pull image**) and **Update the stack**. `migrate` runs again, sees the data already there, and does nothing.
 
 ---
 
 ## After it's running
 
-- **Logs:** Portainer → Containers → predictions-bot → Logs. If you didn't set `ADMIN_PASSWORD`, the deploy is refused, so you'll never get a random password you can't find.
-- **First start** downloads every hourly bar Alpaca has, plus 90 days of 1-minute bars for the coins PCBP has models for, then trains. Watch the status strip, then open the **Advisors** tab: CPTB and PCBP should both say *connected*.
-- **Check trading works:** Settings → **Run paper trade test**.
-- **Reset the dashboard password:** Containers → predictions-bot → **Console** (`/bin/sh`) → `python -m app.reset_password NEW_PASSWORD`.
-- **Back up** the `predictions-bot-data` volume: Volumes → predictions-bot-data, or `docker run --rm -v predictions-bot-data:/d -v $PWD:/b alpine tar czf /b/predictions-bot-data.tgz -C /d .`.
-- **Moving from Windows:** copy `data/bot.db` and `data/models/` into the volume to keep the bot's history and what it has learned.
+- **Advisors tab** (hub): CPTB and PCBP should both say *connected*, and the header dots should be green.
+- **First start** (fresh hub): downloads every hourly bar Alpaca has, plus 90 days of 1-minute bars for the coins PCBP has models for, then trains.
+- **Logs:** Portainer → Containers → `predictions-bot`, the stack's `cptb` and `pcbp` containers, and `migrate`.
+- **Passwords:** reset the hub's with Containers → `predictions-bot` → Console → `python -m app.reset_password NEW_PASSWORD`, and CPTB's the same way in its container.
+- **Backups:** the three volumes `bots_hub_data`, `bots_cptb_data`, `bots_pcbp_data`, e.g. `docker run --rm -v bots_cptb_data:/d -v $PWD:/b alpine tar czf /b/cptb.tgz -C /d .`.
 
-Keys you enter as Portainer stack variables are stored in Portainer's database and shown to anyone with access to that stack. Give the bot its own Alpaca keys, and don't enable live keys until you're ready.
+Keys entered as Portainer stack variables are stored in Portainer's database and visible to anyone with access to the stack. Don't add live keys until you're ready.
