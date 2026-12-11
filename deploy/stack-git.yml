@@ -1,0 +1,165 @@
+# All three bots in ONE stack — Portainer > Stacks > Add stack > Repository:
+#   URL https://github.com/XS-T/Predictions-Bot · reference refs/heads/main · compose path deploy/stack-git.yml
+# The hub (Predictions Bot) is built from this repo; CPTB and PCBP use their published images.
+# Same as deploy/stack.yml otherwise — see that file and deploy/README.md.
+services:
+  migrate:
+    build: ..                          # same image as the hub (built once, cached)
+    image: predictions-bot:local
+    user: "0:0"                        # needs root to copy files with their original owners
+    command: ["python", "-m", "app.migrate_volumes"]
+    restart: "no"
+    network_mode: none
+    environment:
+      OLD_HUB_VOLUME: ${OLD_HUB_VOLUME:-}
+      OLD_CPTB_VOLUME: ${OLD_CPTB_VOLUME:-}
+      OLD_PCBP_VOLUME: ${OLD_PCBP_VOLUME:-}
+      MIGRATE_IGNORE_RUNNING: ${MIGRATE_IGNORE_RUNNING:-}
+    volumes:
+      - old-hub:/old/hub:ro            # old volumes: read-only, never changed
+      - old-cptb:/old/cptb:ro
+      - old-pcbp:/old/pcbp:ro
+      - hub-data:/new/hub
+      - cptb-data:/new/cptb
+      - pcbp-data:/new/pcbp
+  cptb:
+    image: ${CPTB_IMAGE:-ghcr.io/xs-t/crypto-bot:latest}
+    pull_policy: ${PULL_POLICY:-missing}
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment:
+      ADMIN_USER: ${CPTB_ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${CPTB_ADMIN_PASSWORD:-${HUB_ADMIN_PASSWORD:?Set HUB_ADMIN_PASSWORD}}   # only used if CPTB has no user yet
+      SECRET_KEY: ${CPTB_SECRET_KEY:-}
+      ALPACA_PAPER_KEY: ${CPTB_ALPACA_PAPER_KEY:?Set CPTB_ALPACA_PAPER_KEY (CPTB's own Alpaca paper account)}
+      ALPACA_PAPER_SECRET: ${CPTB_ALPACA_PAPER_SECRET:?Set CPTB_ALPACA_PAPER_SECRET}
+      ALPACA_LIVE_KEY: ${CPTB_ALPACA_LIVE_KEY:-}
+      ALPACA_LIVE_SECRET: ${CPTB_ALPACA_LIVE_SECRET:-}
+      DATA_SOURCE: ${DATA_SOURCE:-alpaca}
+      SESSION_HOURS: ${SESSION_HOURS:-12}
+      TZ: ${TZ:-America/Chicago}
+      HOST: 0.0.0.0
+      PORT: "8000"
+      DATA_DIR: /data
+      BASE_PATH: /cptb                 # served through the hub at https://BOT_DOMAIN/cptb/
+      COOKIE_NAME: cptb_session        # its own login cookie, separate from the hub's
+      COOKIE_SECURE: "true"            # the browser reaches it over the hub's HTTPS
+      FORWARDED_ALLOW_IPS: "*"         # only the hub can reach it (private network, no ports)
+    volumes:
+      - cptb-data:/data
+    networks: [bots]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+
+  pcbp:
+    image: ${PCBP_IMAGE:-ghcr.io/xs-t/pcbp:latest}
+    pull_policy: ${PULL_POLICY:-missing}
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment:
+      PCBP_ROLE: all
+      PCBP_OFFLINE: ${PCBP_OFFLINE:-auto}   # auto = offline simulator when no Alpaca keys are set
+      PCBP_DASHBOARD_HOST: 0.0.0.0      # reachable only on the private network; the hub puts its login in front
+      PCBP_DASHBOARD_PORT: "8501"
+      PCBP_CONFIG: /app/config/config.yaml
+      PCBP_DATA_DIR: /app/data
+      ALPACA_API_KEY_ID: ${PCBP_ALPACA_KEY_ID:-}
+      ALPACA_API_SECRET_KEY: ${PCBP_ALPACA_SECRET:-}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+      PCBP_ALLOW_LIVE: ""
+    volumes:
+      - pcbp-data:/app/data
+    networks: [bots]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+
+  hub:
+    build: ..
+    image: predictions-bot:local
+    container_name: predictions-bot
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment:
+      ADMIN_USER: ${HUB_ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${HUB_ADMIN_PASSWORD:?Set HUB_ADMIN_PASSWORD}
+      SECRET_KEY: ${HUB_SECRET_KEY:-}
+      ALPACA_PAPER_KEY: ${HUB_ALPACA_PAPER_KEY:?Set HUB_ALPACA_PAPER_KEY (the Predictions Bot's own Alpaca paper account)}
+      ALPACA_PAPER_SECRET: ${HUB_ALPACA_PAPER_SECRET:?Set HUB_ALPACA_PAPER_SECRET}
+      ALPACA_LIVE_KEY: ${HUB_ALPACA_LIVE_KEY:-}
+      ALPACA_LIVE_SECRET: ${HUB_ALPACA_LIVE_SECRET:-}
+      DATA_SOURCE: ${DATA_SOURCE:-alpaca}
+      SESSION_HOURS: ${SESSION_HOURS:-12}
+      TZ: ${TZ:-America/Chicago}
+      HOST: 0.0.0.0
+      PORT: "8000"
+      DATA_DIR: /data
+      COOKIE_NAME: pb_session
+      COOKIE_SECURE: "true"            # served over HTTPS by Traefik
+      FORWARDED_ALLOW_IPS: "*"         # only Traefik can reach it (no published port)
+      CPTB_URL: http://cptb:8000       # the other bots, over the private network
+      PCBP_URL: http://pcbp:8501
+      CPTB_DATA_DIR: /advisors/cptb    # their data, read-only, for learning from them
+      PCBP_DATA_DIR: /advisors/pcbp
+      PCBP_BAR_INTERVAL: ${PCBP_BAR_INTERVAL:-1Min}   # = bar_interval in PCBP's config.yaml
+      PCBP_HORIZON_BARS: ${PCBP_HORIZON_BARS:-5}      # = horizon_bars in PCBP's config.yaml
+    volumes:
+      - hub-data:/data
+      - cptb-data:/advisors/cptb:ro
+      - pcbp-data:/advisors/pcbp:ro
+    networks: [bots, traefik]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:-traefik}
+      traefik.http.routers.predictions-bot.rule: Host(`${BOT_DOMAIN:?Set BOT_DOMAIN, e.g. bots.example.com}`)
+      traefik.http.routers.predictions-bot.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.predictions-bot.tls: "true"
+      traefik.http.routers.predictions-bot.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.predictions-bot.middlewares: predictions-bot-headers
+      traefik.http.middlewares.predictions-bot-headers.headers.stsSeconds: "31536000"
+      traefik.http.middlewares.predictions-bot-headers.headers.contentTypeNosniff: "true"
+      traefik.http.middlewares.predictions-bot-headers.headers.frameDeny: "true"
+      traefik.http.middlewares.predictions-bot-headers.headers.referrerPolicy: same-origin
+      traefik.http.services.predictions-bot.loadbalancer.server.port: "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+
+volumes:
+  # This stack's data. Fixed names, so they stay the same whatever the stack is called.
+  # To keep using an old volume in place instead of copying it, put its name here (e.g. PCBP_VOLUME=pcbp_data).
+  hub-data:
+    name: ${HUB_VOLUME:-bots_hub_data}
+  cptb-data:
+    name: ${CPTB_VOLUME:-bots_cptb_data}
+  pcbp-data:
+    name: ${PCBP_VOLUME:-bots_pcbp_data}
+  # The bots' OLD volumes from their separate stacks, copied once by "migrate" (mounted read-only).
+  # Leave a name blank if there's nothing to bring across; it then points at an empty placeholder.
+  old-hub:
+    name: ${OLD_HUB_VOLUME:-bots_no_old_data}
+  old-cptb:
+    name: ${OLD_CPTB_VOLUME:-bots_no_old_data}
+  old-pcbp:
+    name: ${OLD_PCBP_VOLUME:-pcbp_data}           # PCBP's stacks always used this name
+
+networks:
+  bots:
+    name: bots                         # private network: the bots reach each other by service name
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}  # the network your Traefik container is on

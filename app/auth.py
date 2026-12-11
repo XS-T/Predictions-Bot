@@ -10,7 +10,7 @@ from sqlalchemy import select
 from . import config
 from .db import User, log, session
 
-COOKIE = "cb_session"
+COOKIE = config.COOKIE_NAME
 
 
 def _secret() -> str:
@@ -57,7 +57,8 @@ def make_token(user: User) -> str:
                        "exp": int(time.time()) + config.SESSION_HOURS * 3600}, SECRET, algorithm="HS256")
 
 
-def current_user(request: Request) -> User:
+def session_user(request: Request) -> User:
+    """The logged-in user from the session cookie (no CSRF check; see current_user)."""
     tok = request.cookies.get(COOKIE)
     if not tok:
         raise HTTPException(401, "Not logged in")
@@ -69,6 +70,11 @@ def current_user(request: Request) -> User:
         u = s.scalars(select(User).where(User.username == data["sub"])).first()
     if not u or u.token_version != data.get("ver"):
         raise HTTPException(401, "Session revoked")
+    return u
+
+
+def current_user(request: Request) -> User:
+    u = session_user(request)
     # CSRF guard: state-changing calls must come from our own JS (custom header can't be sent cross-site)
     if request.method not in ("GET", "HEAD") and request.headers.get("x-requested-with") != "dashboard":
         raise HTTPException(403, "Bad request origin")

@@ -1,15 +1,17 @@
 import re
 import threading
 
+import httpx
+
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from . import advisors, config
-from .auth import (COOKIE, check_pw, current_user, hash_pw, make_token, rate_limited, record_fail)
+from .auth import (COOKIE, check_pw, current_user, hash_pw, make_token, rate_limited, record_fail, session_user)
 from .brokers import AlpacaBroker, alpaca_selftest, get_broker
 from .db import (DEFAULT_SETTINGS, Event, ModelVersion, Prediction, Trade, User,
                  get_setting, get_settings, log, now, session, set_setting)
@@ -33,11 +35,23 @@ async def security_headers(request: Request, call_next):
 
 
 # ---------------- pages ----------------
+def page(name: str) -> HTMLResponse:
+    """A dashboard page with its links pointed at BASE_PATH (empty when served at the site root)."""
+    b = config.BASE_PATH
+    html = (STATIC / name).read_text(encoding="utf-8")
+    html = html.replace('href="/static/', f'href="{b}/static/').replace('src="/static/', f'src="{b}/static/')
+    html = html.replace("<head>", f'<head>\n<meta name="base-path" content="{b}">', 1)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+COOKIE_PATH = config.BASE_PATH or "/"
+
+
 @app.get("/")
 def index(request: Request):
     if not request.cookies.get(COOKIE):
-        return RedirectResponse("/login")
-    return FileResponse(STATIC / "index.html")
+        return RedirectResponse(f"{config.BASE_PATH}/login")
+    return page("index.html")
 
 
 @app.get("/healthz")
@@ -51,7 +65,7 @@ def healthz():
 
 @app.get("/login")
 def login_page():
-    return FileResponse(STATIC / "login.html")
+    return page("login.html")
 
 
 # ---------------- auth ----------------
@@ -71,7 +85,7 @@ def login(body: LoginIn, request: Request, response: Response):
         record_fail(ip)
         log(f"Failed login for '{body.username[:40]}' from {ip}", "warn")
         raise HTTPException(401, "Wrong username or password")
-    response.set_cookie(COOKIE, make_token(u), httponly=True, samesite="strict",
+    response.set_cookie(COOKIE, make_token(u), httponly=True, samesite="strict", path=COOKIE_PATH,
                         secure=config.COOKIE_SECURE, max_age=config.SESSION_HOURS * 3600)
     log(f"Login: {u.username} from {ip}")
     return {"ok": True}
@@ -79,7 +93,7 @@ def login(body: LoginIn, request: Request, response: Response):
 
 @app.post("/api/logout")
 def logout(response: Response):
-    response.delete_cookie(COOKIE)
+    response.delete_cookie(COOKIE, path=COOKIE_PATH)
     return {"ok": True}
 
 
@@ -99,7 +113,7 @@ def change_password(body: PwIn, response: Response, user: User = Auth):
         u.password_hash = hash_pw(body.new)
         u.token_version += 1  # logs out every other session
         user = u
-    response.set_cookie(COOKIE, make_token(user), httponly=True, samesite="strict",
+    response.set_cookie(COOKIE, make_token(user), httponly=True, samesite="strict", path=COOKIE_PATH,
                         secure=config.COOKIE_SECURE, max_age=config.SESSION_HOURS * 3600)
     (config.DATA_DIR / "initial_password.txt").unlink(missing_ok=True)
     log("Dashboard password changed")
@@ -706,3 +720,89 @@ def close_pos(pid: int, user: User = Auth):
 def close_all(user: User = Auth):
     engine.close_all()
     return {"ok": True}
+
+
+# ---------------- hub: the other bots' dashboards, behind this bot's login ----------------
+# CPTB and PCBP have no Traefik route of their own. They sit on the private "bots" Docker network and this
+# dashboard passes them through at /cptb/ and /pcbp/. You must be logged in here first (PCBP's dashboard has
+# no login of its own; CPTB still asks for its own). This bot's session cookie is never passed on to them.
+HUB_BOTS = {"cptb": ("CPTB", lambda: config.CPTB_URL), "pcbp": ("PCBP", lambda: config.PCBP_URL)}
+_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "trailers",
+        "transfer-encoding", "upgrade", "host", "content-length", "content-encoding"}
+_hub_client: httpx.AsyncClient | None = None
+
+
+def _hub_http() -> httpx.AsyncClient:
+    global _hub_client
+    if _hub_client is None:
+        _hub_client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0), follow_redirects=False)
+    return _hub_client
+
+
+async def _pass_through(name: str, path: str, request: Request) -> Response:
+    label, url_of = HUB_BOTS[name]
+    base = url_of()
+    if not base:
+        raise HTTPException(404, f"{label} isn't connected to this hub (set {name.upper()}_URL)")
+    try:
+        session_user(request)  # logged in to the hub? (each bot does its own CSRF checks)
+    except HTTPException:
+        if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+            return RedirectResponse(f"{config.BASE_PATH}/login?next={config.BASE_PATH}/{name}/")
+        raise
+    url = f"{base}/{path}" + (f"?{request.url.query}" if request.url.query else "")
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP and k.lower() != "cookie"}
+    theirs = "; ".join(f"{k}={v}" for k, v in request.cookies.items() if k != COOKIE)
+    if theirs:
+        headers["cookie"] = theirs
+    headers["x-forwarded-for"] = request.client.host if request.client else ""
+    headers["x-forwarded-proto"] = request.url.scheme
+    headers["x-forwarded-host"] = request.headers.get("host", "")
+    headers["x-forwarded-prefix"] = f"{config.BASE_PATH}/{name}"
+    try:
+        r = await _hub_http().request(request.method, url, headers=headers, content=await request.body())
+    except httpx.HTTPError as e:
+        msg = f"{label} isn't reachable from the hub ({type(e).__name__}). Is its container running?"
+        if "text/html" in request.headers.get("accept", ""):
+            return HTMLResponse(f"<!doctype html><title>{label} offline</title><body style='font-family:system-ui;"
+                                f"background:#0b0e13;color:#e6e9ef;padding:40px'><h2>{label} is offline</h2><p>{msg}</p>"
+                                f"<p><a style='color:#4cc2ff' href='{config.BASE_PATH}/'>Back to the hub</a></p>", 502)
+        raise HTTPException(502, msg)
+    resp = Response(content=r.content, status_code=r.status_code)
+    for k, v in r.headers.multi_items():
+        if k.lower() not in _HOP:
+            resp.headers.append(k, v)
+    return resp
+
+
+@app.get("/cptb")
+@app.get("/pcbp")
+def hub_slash(request: Request):
+    return RedirectResponse(f"{config.BASE_PATH}{request.url.path}/")
+
+
+@app.api_route("/cptb/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])
+async def hub_cptb(path: str, request: Request):
+    return await _pass_through("cptb", path, request)
+
+
+@app.api_route("/pcbp/{path:path}", methods=["GET", "HEAD"])  # PCBP's dashboard is read-only
+async def hub_pcbp(path: str, request: Request):
+    return await _pass_through("pcbp", path, request)
+
+
+@app.get("/api/bots")
+async def hub_bots(user: User = Auth):
+    """Which bots this hub is connected to, and whether each one answers its health check right now."""
+    out = []
+    for name, (label, url_of) in HUB_BOTS.items():
+        base = url_of()
+        row = {"name": name, "label": label, "connected": bool(base), "path": f"{config.BASE_PATH}/{name}/"}
+        if base:
+            try:
+                r = await _hub_http().get(f"{base}/healthz", timeout=3.0)
+                row["up"] = r.status_code == 200
+            except httpx.HTTPError:
+                row["up"] = False
+        out.append(row)
+    return out

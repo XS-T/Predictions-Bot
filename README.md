@@ -30,10 +30,19 @@ It also gets whether the two agree. From those plus its own technical inputs, th
 
 **Hourly candles, 1-day horizon by default.** It decides every hour, using CPTB's latest 4-hour view and PCBP's last hour of 1-minute calls. The horizon is configurable, and the horizon check below still applies.
 
-### Connecting the other two bots
+### One stack for all three bots: this bot is the hub
 
-- **Docker / Portainer (recommended):** the stacks mount CPTB's and PCBP's data volumes read-only. Set `CPTB_VOLUME` (Portainer → Volumes, usually `<CPTB stack name>_crypto-bot-data`). PCBP's volume is `pcbp_data` by default. The container runs as user 900, the same user as PCBP, because PCBP saves its model files readable only by their owner. Full steps: [deploy/README.md](deploy/README.md).
-- **Locally (`run.bat`):** set `CPTB_DATA_DIR` and `PCBP_DATA_DIR` in `.env` to the two bots' `data` folders.
+**Deployment:** `deploy/stack.yml` runs CPTB, PCBP and this bot together, plus a one-time `migrate` step:
+- **Traefik:** only this bot is on it, at `https://BOT_DOMAIN/`.
+- **The other two:** CPTB and PCBP have no Traefik and no published ports. They sit on a private `bots` Docker network.
+- **Their dashboards:** this bot serves them at `/cptb/` and `/pcbp/`, behind its login. The header has links to both, with a dot showing whether each is up.
+- **Learning from them:** it reads both bots' data volumes read-only.
+- **Your existing data:** `migrate` copies CPTB's and PCBP's existing volumes into the stack once, checks the copy, and leaves the originals untouched. It never overwrites, and it refuses to copy from a bot that's still running.
+
+Full steps, including moving over from separate stacks: [deploy/README.md](deploy/README.md).
+
+**Other details:**
+- **Running locally (`run.bat`):** set `CPTB_DATA_DIR` and `PCBP_DATA_DIR` in `.env` to the two bots' `data` folders, and optionally `CPTB_URL` / `PCBP_URL` to their dashboards.
 - **PCBP's candle size and horizon** aren't stored in its files. If you changed `bar_interval` or `horizon_bars` in PCBP's `config.yaml`, set `PCBP_BAR_INTERVAL` / `PCBP_HORIZON_BARS` to match (defaults `1Min` / `5`).
 - **If either bot isn't reachable,** this bot keeps working without it, and the Advisors tab says why.
 
@@ -285,13 +294,7 @@ Model files are found by name inside the current `data/models` folder. Moving th
 
 ## Deploy with Docker / Portainer / Traefik
 
-See **[deploy/README.md](deploy/README.md)**. It has ready-made Portainer stacks for:
-- plain Portainer (dashboard on a port);
-- Portainer + Traefik (HTTPS on your domain).
-
-Each can either build from your Git repo or use a prebuilt image, which the included GitHub Action publishes to GHCR.
-
-Plain Docker Compose on any Linux box: `cp .env.example .env`, edit it, then `docker compose up -d --build`. The dashboard is on `127.0.0.1:8002`; use an SSH tunnel to reach it.
+See **[deploy/README.md](deploy/README.md)**: one stack for all three bots, with this bot as the Traefik hub. It works from the published images (`deploy/stack.yml`), from this repo (`deploy/stack-git.yml`), or from the command line (`docker compose --env-file deploy/stack.env up -d --build`). The included GitHub Action publishes this bot's image to GHCR.
 
 ## Going live
 
@@ -344,7 +347,7 @@ A pop-up appears when training finishes and whenever the bot buys or sells. Clic
 ## Files
 
 ```
-deploy/               Portainer + Traefik stacks, env template, build script (see deploy/README.md)
+deploy/               Combined stack for all three bots (hub on Traefik), env template, guide
 .github/workflows/    GitHub Action that builds the Docker image to GHCR
 app/config.py         .env loading
 app/db.py             SQLite models + runtime settings (defaults live here)
@@ -352,6 +355,7 @@ app/alpaca_client.py  Alpaca trading + crypto market-data REST client
 app/market_data.py    Bar sync, 1h storage, 4h resampling, latest quotes
 app/advisors.py       CPTB + PCBP: read-only access, their opinions as hourly inputs, live recording, Advisors tab data
 app/pcbp_compat.py    PCBP's model format and its 12 inputs, rebuilt exactly (vectorised)
+app/migrate_volumes.py  One-time copy of the bots' old volumes into the combined stack (originals untouched)
 app/features.py       Technical + BTC-context features, fee-aware labels
 app/models.py         Neural network (epoch-by-epoch, early stopping), gradient-boosted trees, ensemble blend
 app/learner.py        Training, champion/challenger, calibration, threshold tuning, trade meta-model

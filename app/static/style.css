@@ -26,6 +26,12 @@ header { position: sticky; top: 0; z-index: 10; display: flex; align-items: cent
 nav { display: flex; gap: 2px; overflow-x: auto; }
 nav button { background: none; border: 0; padding: 8px 12px; color: var(--muted); cursor: pointer; border-radius: 6px; white-space: nowrap; }
 nav button.active { color: var(--text); background: var(--panel2); }
+.botlinks { display: flex; gap: 6px; margin-left: 10px; padding-left: 12px; border-left: 1px solid var(--line); }
+.botlinks:empty { display: none; }
+.botlinks a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 6px; color: var(--muted); text-decoration: none; font-size: 13px; white-space: nowrap; }
+.botlinks a:hover { color: var(--text); background: var(--panel2); }
+.botlinks .bd { width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
+.botlinks .bd.up { background: var(--green); }
 
 .btn { border: 1px solid var(--line); background: var(--panel2); padding: 7px 12px; border-radius: 6px; cursor: pointer; }
 .btn:hover { border-color: #344055; }

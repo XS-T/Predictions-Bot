@@ -17,11 +17,13 @@
   </form>
 </div>
 <script>
+const BASE = document.querySelector('meta[name="base-path"]')?.content || '';
 document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
-  const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
+  const r = await fetch(BASE + '/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({username: u.value, password: p.value})});
-  if (r.ok) location.href = '/';
+  const next = new URLSearchParams(location.search).get('next') || '';
+  if (r.ok) location.href = (next.startsWith('/') && !next.startsWith('//')) ? next : BASE + '/';
   else document.getElementById('err').textContent = (await r.json()).detail || 'Login failed';
 };
 </script>
