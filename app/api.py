@@ -756,6 +756,10 @@ def set_mode(body: ModeIn, user: User = Auth):
         confirm_identity(user, body.password, body.code)
         if body.confirm != "GO LIVE":
             raise HTTPException(400, 'Type GO LIVE to confirm')
+        gate = brain.prediction_gate()
+        if get_settings().get("lock_trading_until_proven", True) and not gate["ok"]:
+            raise HTTPException(400, "Predictions haven't proven accurate yet: " + "; ".join(
+                f"{c['name']}: {c['detail']}" for c in gate["checks"] if not c["ok"]))
         try:
             info = AlpacaBroker("live").check()
         except Exception as e:
@@ -855,6 +859,10 @@ def validate(user: User = Auth):
             f"holdout AUC {auc:.3f}" if auc is not None else "no holdout score")
         add("Edge after fees on unseen data", brain.edge_ok, "yes" if brain.edge_ok else
             "no after-fee edge yet: live trading is blocked until there is one", warn=True)
+    if st.get("lock_trading_until_proven", True):
+        g = brain.prediction_gate(st)
+        add("Predictions proven (trading unlocked)", g["ok"], "yes: graded predictions passed every check" if g["ok"] else
+            "trading locked until: " + "; ".join(f"{c['name']} {c['detail']}" for c in g["checks"] if not c["ok"]), warn=True)
     tfs = tf_seconds(st["timeframe"])
     with session() as s:
         last_pred = s.scalar(select(func.max(Prediction.created_at)))

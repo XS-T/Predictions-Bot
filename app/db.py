@@ -297,6 +297,7 @@ DEFAULT_SETTINGS = {
     # Trade data (closed trades as lessons, and the losing-setups filter) only counts once the model's graded
     # predictions have proven good: enough of them, real skill on unseen data, and honest confidence.
     "trade_learning_gate": True,
+    "lock_trading_until_proven": True,  # no buying at all (paper or live) until the same checks pass
     "trade_learning_min_graded": 300,  # graded predictions first
     "trade_learning_min_auc": 0.55,    # the live model's AUC on unseen data (0.5 = coin flip)
     "use_meta_filter": True,          # learn from own trades to veto weak setups

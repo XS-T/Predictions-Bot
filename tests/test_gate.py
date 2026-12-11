@@ -80,3 +80,33 @@ def test_gate_can_be_turned_off(clean):
     set_setting("trade_learning_gate", False)
     assert brain.prediction_gate(get_settings())["ok"]
     assert len(brain.trade_samples(get_settings())) == 40
+
+
+def test_no_buying_at_all_until_predictions_prove_accurate(clean, alpaca, settings_restore):
+    from app.engine import engine
+    from test_trading import _signal
+    for k in ("max_total_invested_usd", "max_per_coin_usd", "max_per_trade_usd", "max_daily_spend_usd"):
+        set_setting(k, 0)
+    set_setting("use_meta_filter", False)
+    set_setting("trading_enabled", True)
+    set_setting("lock_trading_until_proven", True)
+    engine.entries(get_settings(), _signal(alpaca, 21))
+    assert engine.open_positions() == [], "a strong signal, but the predictions haven't proven themselves"
+    assert engine.status["trading_locked"] is True
+    _graded(300, prob=0.45, win_rate=0.45)
+    engine.entries(get_settings(), _signal(alpaca, 22))
+    assert len(engine.open_positions()) == 1, "proven: the same kind of signal trades"
+    assert engine.status["trading_locked"] is False
+    for p in engine.open_positions():
+        engine.close_position(p.id, "test cleanup")
+
+
+def test_going_live_needs_proven_predictions(clean, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import api, config
+    monkeypatch.setattr(config, "DATA_SOURCE", "alpaca")
+    set_setting("lock_trading_until_proven", True)
+    c = TestClient(api.app)
+    r = c.post("/api/mode", json={"mode": "live", "confirm": "GO LIVE"},
+               headers={"X-Internal-Token": "i" * 32, "X-Acting-User": "alice", "X-Requested-With": "dashboard"})
+    assert r.status_code == 400 and "proven" in r.json()["detail"]

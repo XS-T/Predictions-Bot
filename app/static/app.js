@@ -128,6 +128,7 @@ const FIELDS = [
   ['trailing_stop', 'Trailing stop', 'bool', 'Stop follows price up'],
   ['max_daily_loss_pct', 'Daily loss kill switch (fraction)', 'number', 'vs Alpaca equity at previous close. 0.05 = -5%'],
   ['use_meta_filter', 'Learn from own trades (meta filter)', 'bool', 'Vetoes setups that keep losing'],
+  ['lock_trading_until_proven', 'No trading until predictions prove accurate', 'bool', 'No buying at all, paper or live, until the checks below pass'],
   ['trade_learning_gate', 'Predictions first, then trade data', 'bool', 'Trades only teach once graded predictions prove good (thresholds below)'],
   ['trade_learning_min_graded', 'Graded predictions before trade data', 'number', ''],
   ['trade_learning_min_auc', 'Skill needed before trade data (AUC)', 'number', '0.5 = coin flip; on unseen data'],
@@ -200,7 +201,9 @@ function renderStatusStrip(s) {
   const res = lr && lr.ok ? (lr.promoted ? ` · last training ${ago(lr.ts)}: new model v${lr.version} promoted (${lr.seconds}s)`
                                          : ` · last training ${ago(lr.ts)}: challenger rejected, kept v${m.version}`)
             : lr && !lr.ok ? ` · last training ${ago(lr.ts)}: ${esc(lr.msg)}` : '';
-  const trading = S.kill_switch ? 'kill switch ON' : S.trading_enabled ? 'trading ON' : 'trading paused';
+  const locked = e.trading_locked && S.lock_trading_until_proven !== false;
+  const trading = S.kill_switch ? 'kill switch ON' : !S.trading_enabled ? 'trading paused'
+    : locked ? 'trading locked until predictions prove accurate (Learning tab)' : 'trading ON';
   setStrip(lr && !lr.ok ? 'warn' : 'ready', `Ready — model v${m.version} · ${trading} · next candle ${ago(e.next_bar_close)}${res}`);
 }
 function checkAlerts(s) {

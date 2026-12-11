@@ -201,3 +201,5 @@ body:not(.role-admin) .admin-only { display: none !important; }
 .kpi .s { overflow-wrap: anywhere; }
 @media (max-width: 700px) { #userBtn .role { display: none; } header.topbar .btn { padding: 6px 10px; } }
 #examTbl td { white-space: normal; }
+
+.botcard.st-locked { border-top-color: var(--accent); } .botcard.st-locked .state { color: var(--accent); }
