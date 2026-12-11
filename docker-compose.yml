@@ -1,0 +1,33 @@
+# Plain Docker Compose (any Linux box / VPS). For Portainer use the files in deploy/ — see deploy/README.md.
+services:
+  bot:
+    build: .
+    image: predictions-bot:latest
+    container_name: predictions-bot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      DATA_DIR: /data
+      CPTB_DATA_DIR: /advisors/cptb        # CPTB's data, mounted read-only below
+      PCBP_DATA_DIR: /advisors/pcbp        # PCBP's data, mounted read-only below
+      PCBP_BAR_INTERVAL: ${PCBP_BAR_INTERVAL:-1Min}   # must match bar_interval in PCBP's config.yaml
+      PCBP_HORIZON_BARS: ${PCBP_HORIZON_BARS:-5}      # must match horizon_bars in PCBP's config.yaml
+    volumes:
+      - predictions-bot-data:/data      # named volume: works with the container's non-root user
+      - cptb-data:/advisors/cptb:ro   # read-only: this bot never writes to CPTB
+      - pcbp-data:/advisors/pcbp:ro   # read-only: this bot never writes to PCBP
+    # Localhost only. Use an SSH tunnel, or Traefik (deploy/portainer-traefik) for HTTPS on a domain.
+    ports:
+      - "127.0.0.1:8002:8000"
+
+volumes:
+  predictions-bot-data:
+  # The other two bots' data volumes. "external" means this stack only uses them: removing this stack
+  # (even with "remove volumes") never deletes them. They must already exist (deploy CPTB and PCBP first).
+  cptb-data:
+    external: true
+    name: ${CPTB_VOLUME:?Set CPTB_VOLUME to CPTB's data volume name, see Portainer > Volumes (e.g. cptb_crypto-bot-data)}
+  pcbp-data:
+    external: true
+    name: ${PCBP_VOLUME:-pcbp_data}   # PCBP's stacks give its volume this fixed name
