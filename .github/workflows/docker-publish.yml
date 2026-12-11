@@ -1,6 +1,6 @@
 # Builds the Docker image on every push to main and publishes it to GitHub Container Registry:
 #   ghcr.io/xs-t/predictions-bot:latest   (amd64 + arm64; GHCR names are always lowercase)
-# Then point BOT_IMAGE at it in the Portainer image stack. If the package is private, add GHCR as a
+# Then point HUB_IMAGE at it in the Portainer image stack. If the package is private, add GHCR as a
 # registry in Portainer (Registries > Add > GitHub, with a token that has read:packages).
 name: docker-publish
 on:
@@ -38,5 +38,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: APP_VERSION=${{ github.ref_name }}-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
