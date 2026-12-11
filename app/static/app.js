@@ -10,12 +10,21 @@ const ago = (ts) => { if (!ts) return '—'; const s = Date.now() / 1000 - ts; i
 const dur = (s) => s < 90 ? Math.round(s) + 's' : s < 5400 ? Math.round(s / 60) + 'm' : s < 172800 ? (s / 3600).toFixed(1) + 'h' : (s / 86400).toFixed(1) + 'd';
 const dt = (ts) => ts ? new Date(ts * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
 
-async function api(path, body) {
+// The bot workspace (Overview…Logs tabs) is shared by the Predictions Bot and CPTB: same code, same API.
+// WS = 'hub' calls this server's /api/x; WS = 'cptb' goes through the hub's connector /api/bot/cptb/x.
+let WS = 'hub', GEN = 0;  // GEN changes on every workspace switch: late answers for the old bot are dropped
+const GLOBAL_API = ['/api/me', '/api/alerts', '/api/hub/', '/api/users', '/api/audit', '/api/backups', '/api/logout',
+  '/api/password', '/api/bot/'];
+async function api(path, body, {raw = false} = {}) {
+  const ws = !raw && !GLOBAL_API.some(g => path.startsWith(g)), gen = GEN;
+  if (ws && WS === 'cptb') path = '/api/bot/cptb/' + path.slice(5);
   const opt = body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'dashboard'}, body: JSON.stringify(body)};
   const r = await fetch(BASE + path, opt);
   if (r.status === 401) { location.href = BASE + '/login'; throw new Error('logged out'); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.detail || r.statusText);
+  if (ws && gen !== GEN) throw new Error('stale');
+  if (r.status === 403 && j.detail === '2FA_SETUP_REQUIRED') { if (window.show2faGate) show2faGate(); throw new Error('Set up 2FA first'); }
+  if (!r.ok) { const e = new Error(j.detail || r.statusText); e.status = r.status; throw e; }
   return j;
 }
 function toast(msg, err) { const t = $('toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : ''); clearTimeout(t._h); t._h = setTimeout(() => t.className = '', 3500); }
@@ -136,8 +145,9 @@ const FIELDS = [
   ['min_edge', 'Min edge over costs (fraction)', 'number', 'Extra move needed to count as a win. 0.006 = 0.6%'],
 ];
 let formBuilt = false, S = null;
+const formFields = () => FIELDS.filter(([k]) => S && k in S);  // CPTB has no advisor settings
 function buildForm(st) {
-  $('setForm').innerHTML = FIELDS.map(([k, label, type, help]) => {
+  $('setForm').innerHTML = formFields().map(([k, label, type, help]) => {
     let input;
     if (type === 'horizon') input = `<select id="f_${k}">${[1, 2, 4, 6, 8, 12, 24, 48, 72, 96, 120, 168].map(h =>
       `<option value="${h}">${h < 24 ? h + ' hours' : h % 24 ? h + ' hours' : (h / 24) + (h === 24 ? ' day' : ' days') + ` (${h}h)`}</option>`).join('')}</select>`;
@@ -149,14 +159,14 @@ function buildForm(st) {
   fillForm(st); formBuilt = true;
 }
 function fillForm(st) {
-  for (const [k, , type] of FIELDS) {
+  for (const [k, , type] of formFields()) {
     const el = $('f_' + k); if (!el || document.activeElement === el) continue;
     el.value = k === 'symbols' ? st[k].join(', ') : String(st[k]);
   }
 }
 $('saveBtn').onclick = () => act(async () => {
   const body = {};
-  for (const [k, , type] of FIELDS) {
+  for (const [k, , type] of formFields()) {
     const v = $('f_' + k).value;
     body[k] = k === 'symbols' ? v.split(',').map(s => s.trim()).filter(Boolean) : type === 'bool' ? v === 'true' : (type === 'number' || type === 'horizon') ? Number(v) : v;
     if (JSON.stringify(body[k]) === JSON.stringify(S[k])) delete body[k];
@@ -167,10 +177,7 @@ $('saveBtn').onclick = () => act(async () => {
 
 // ---------- bot status strip + alerts ----------
 let lastTrainTs = null, lastTradeTs = null;
-function notify(title, body) {
-  toast(`${title} — ${body}`);
-  try { if (window.Notification && Notification.permission === 'granted') new Notification(title, {body}); } catch (e) {}
-}
+function notify(title, body) { toast(`${title} — ${body}`); }  // desktop pop-ups come from the hub's alerts (hub.js)
 function setStrip(kind, html) { $('botStatus').className = 'status-strip ' + kind; $('bsText').innerHTML = html; }
 function renderStatusStrip(s) {
   const e = s.engine, m = s.model, b = e.backfill, ms = m.meta || {};
@@ -199,20 +206,6 @@ function checkAlerts(s) {
   }
   if (lr) lastTrainTs = Math.max(lastTrainTs ?? 0, lr.ts); else if (lastTrainTs === null) lastTrainTs = 0;
 }
-async function checkTradeAlerts() {
-  const rows = await api('/api/events?limit=10&level=trade');
-  const newest = rows.length ? rows[0].ts : 0;
-  if (lastTradeTs !== null) rows.filter(r => r.ts > lastTradeTs).reverse().forEach(r => notify('Trade', r.message.replace(/^\[(PAPER|LIVE)\] /, '')));
-  lastTradeTs = Math.max(lastTradeTs ?? 0, newest);
-}
-$('notifyBtn').onclick = async () => {
-  if (!window.Notification) return toast('This browser does not support desktop notifications', true);
-  const p = await Notification.requestPermission();
-  toast(p === 'granted' ? 'Desktop alerts on' : 'Desktop alerts blocked by the browser', p !== 'granted');
-  $('notifyBtn').hidden = p === 'granted';
-};
-try { if (window.Notification && Notification.permission === 'granted') $('notifyBtn').hidden = true; } catch (e) {}
-
 // ---------- coin picker ----------
 let coinsLoaded = 0, coinResults = [];
 async function refreshCoins(force) {
@@ -282,16 +275,6 @@ $('limSave').onclick = () => act(async () => {
 }, 'Spending limits saved');
 
 // ---------- reality checks (hallucination control) ----------
-// ---------- hub: links to the other bots' dashboards ----------
-async function refreshBotLinks() {
-  try {
-    const bots = await api('/api/bots');
-    $('botLinks').innerHTML = bots.filter(b => b.connected).map(b =>
-      `<a href="${esc(b.path)}" title="${esc(b.label)} dashboard (${b.up ? 'up' : 'not answering'})"><span class="bd ${b.up ? 'up' : ''}"></span>${esc(b.label)} ↗</a>`).join('');
-  } catch (e) { /* not fatal */ }
-}
-refreshBotLinks(); setInterval(refreshBotLinks, 30000);
-
 // ---------- advisors (CPTB + PCBP) ----------
 const advChart = new Chart($('advChart'), {type: 'line', data: {datasets: [
     Object.assign(lineDs('With CPTB + PCBP', C.auc), {pointRadius: 4}), Object.assign(lineDs('Without them', C.gbm), {pointRadius: 4})]},
@@ -605,11 +588,12 @@ async function refreshLogs() {
 
 let busy = false;
 async function refresh() {
+  if (typeof VIEW !== 'undefined' && VIEW !== 'bot') return refreshView();
   if (busy) return; busy = true;
   try {
     const st = await refreshStatus();
     renderStatusStrip(st); checkAlerts(st);
-    const jobs = [refreshPerf(), checkTradeAlerts().catch(() => {})];
+    const jobs = [refreshPerf()];
     if (currentTab === 'overview') jobs.push(refreshEquity());
     if (currentTab === 'trades') jobs.push(refreshTrades());
     if (currentTab === 'predictions') jobs.push(refreshPreds());
@@ -619,7 +603,10 @@ async function refresh() {
     if (currentTab === 'checks') jobs.push(refreshChecks());
     if (currentTab === 'advisors') jobs.push(refreshAdvisors());
     await Promise.all(jobs);
-  } catch (e) { if (e.message !== 'logged out') console.error(e); }
+    if (window.wsUp) wsUp(true);
+  } catch (e) {
+    if (e.message !== 'logged out' && e.message !== 'stale') { console.error(e); if (window.wsUp && (e.status === 502 || e.status === 503)) wsUp(false, e.message); }
+  }
   busy = false;
 }
 
@@ -629,16 +616,15 @@ $('killBtn').onclick = () => S.kill_switch ? act(() => api('/api/kill', {on: fal
 $('killCancel').onclick = () => $('killModal').classList.remove('open');
 $('killOnly').onclick = () => { $('killModal').classList.remove('open'); act(() => api('/api/kill', {on: true}), 'Kill switch ON'); };
 $('killClose').onclick = () => { $('killModal').classList.remove('open'); act(() => api('/api/kill', {on: true, close_all: true}), 'Kill switch ON, positions closed'); };
-$('logoutBtn').onclick = async () => { await api('/api/logout', {}); location.href = BASE + '/login'; };
 $('closeAllBtn').onclick = () => confirm('Sell every open position now?') && act(() => api('/api/close_all', {}), 'All positions closed');
 $('posTbl').onclick = (e) => { const id = e.target.dataset.close; if (id && confirm('Close this position?')) act(() => api(`/api/positions/${id}/close`, {}), 'Position closed'); };
 $('retrainBtn').onclick = () => act(() => api('/api/retrain', {}), 'Retraining started — takes a minute');
 $('toPaperBtn').onclick = () => act(() => api('/api/mode', {mode: 'paper'}), 'Paper mode');
-$('toLiveBtn').onclick = () => { $('liveErr').textContent = ''; $('liveModal').classList.add('open'); };
+$('toLiveBtn').onclick = () => { $('liveErr').textContent = ''; $('liveWho').textContent = WS === 'cptb' ? 'CPTB' : 'The Predictions Bot'; $('liveModal').classList.add('open'); };
 $('liveCancel').onclick = () => $('liveModal').classList.remove('open');
 $('liveGo').onclick = async () => {
-  try { await api('/api/mode', {mode: 'live', password: $('livePw').value, confirm: $('liveConfirm').value});
-    $('liveModal').classList.remove('open'); $('livePw').value = $('liveConfirm').value = ''; toast('LIVE mode — trading is paused until you start it'); refresh(); }
+  try { await api('/api/mode', {mode: 'live', password: $('livePw').value, code: $('liveCode').value.replace(/\s/g, ''), confirm: $('liveConfirm').value});
+    $('liveModal').classList.remove('open'); $('livePw').value = $('liveConfirm').value = $('liveCode').value = ''; toast('LIVE mode — trading is paused until you start it'); refresh(); }
   catch (e) { $('liveErr').textContent = e.message; }
 };
 const liveOut = (lines, bad) => { $('liveResult').innerHTML = lines.map(l => `<div class="${bad ? 'error' : ''}">${esc(l)}</div>`).join(''); };
@@ -664,10 +650,18 @@ $('selfTestBtn').onclick = async () => {
   $('selfTestBtn').disabled = false;
 };
 $('testLiveBtn').onclick = () => testAccount('live');
-$('pwBtn').onclick = () => act(async () => { await api('/api/password', {current: $('pwCur').value, new: $('pwNew').value}); $('pwCur').value = $('pwNew').value = ''; }, 'Password updated');
 $('logRefresh').onclick = refreshLogs; $('logLevel').onchange = refreshLogs;
 
-(async function loop() {
-  await refresh();
-  setTimeout(loop, $('botStatus').classList.contains('busy') ? 3000 : 10000);  // faster while downloading/training
-})();
+// reset everything that belongs to one bot when switching between the Predictions Bot and CPTB
+function resetWorkspace() {
+  GEN++; busy = false;
+  formBuilt = false; S = null; coinsLoaded = 0; coinResults = []; horizonLoaded = 0; limitsTouched = false; lastTrainTs = null;
+  $('setForm').innerHTML = ''; $('brSym').innerHTML = '';
+  ['sigTbl', 'posTbl', 'tradeTbl', 'symTbl', 'reasonTbl', 'ordTbl', 'predTbl', 'modelTbl', 'coinTbl', 'coinLimTbl', 'horizonTbl',
+   'coinChecks', 'brTbl', 'checkLog', 'tradeKpis', 'predKpis', 'checkKpis', 'loops', 'log'].forEach(id => { const el = $(id); if (el) el.innerHTML = ''; });
+  for (const c of [eqChart, calChart, nnLossChart, nnAucChart, histChart]) {
+    c.data.labels = []; c.data.datasets.forEach((d, i) => { if (!(c === calChart && i === 0)) d.data = []; }); c.update();
+  }
+  ['kEquity', 'kCash', 'kOpen', 'kReal', 'kWin', 'kSpend', 'kHit'].forEach(id => $(id).textContent = '—');
+  setStrip('', 'Connecting…');
+}

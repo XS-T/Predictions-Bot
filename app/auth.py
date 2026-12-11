@@ -1,5 +1,7 @@
+import hmac
 import secrets
 import time
+from dataclasses import dataclass
 from collections import defaultdict, deque
 
 import bcrypt
@@ -44,7 +46,7 @@ def ensure_admin():
         generated = not pw
         if generated:
             pw = secrets.token_urlsafe(12)
-        s.add(User(username=config.ADMIN_USER, password_hash=hash_pw(pw)))
+        s.add(User(username=config.ADMIN_USER, password_hash=hash_pw(pw), role="admin"))
     if generated:
         msg = f"Created dashboard user '{config.ADMIN_USER}' with password: {pw}  (change it in Settings)"
         print("\n" + "=" * 70 + "\n" + msg + "\n" + "=" * 70 + "\n", flush=True)
@@ -70,14 +72,66 @@ def session_user(request: Request) -> User:
         u = s.scalars(select(User).where(User.username == data["sub"])).first()
     if not u or u.token_version != data.get("ver"):
         raise HTTPException(401, "Session revoked")
+    if u.disabled:
+        raise HTTPException(401, "Account disabled")
     return u
 
 
+def role_of(u) -> str:
+    return getattr(u, "role", None) or "admin"  # accounts from before roles existed are the admin
+
+
+# reachable before 2FA is set up / by viewers (their own account only)
+SELF_SERVICE = ("/api/me", "/api/logout", "/api/password", "/api/alerts/seen")
+
+
+def _self_service(path: str) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in SELF_SERVICE)
+
+
+@dataclass
+class ServiceUser:
+    """The hub acting on behalf of one of its users (named in X-Acting-User)."""
+    username: str
+    id: None = None
+    password_hash: str = ""
+    token_version: int = 0
+    service: bool = True
+
+
+def internal_user(request: Request):
+    """The hub, if the request carries the right internal token (constant-time compare); else None."""
+    tok = config.INTERNAL_TOKEN
+    got = request.headers.get("x-internal-token", "")
+    if len(tok) >= 16 and got and hmac.compare_digest(got.encode(), tok.encode()):
+        who = "".join(c for c in request.headers.get("x-acting-user", "unknown") if c.isprintable())[:60]
+        return ServiceUser(username=f"hub:{who}")
+    return None
+
+
 def current_user(request: Request) -> User:
+    svc = internal_user(request)
+    if svc is not None:
+        return svc  # server-to-server; the hub does its own login, roles and CSRF checks
+    if config.HEADLESS:
+        raise HTTPException(401, "This bot is managed by the Predictions Bot hub")
     u = session_user(request)
     # CSRF guard: state-changing calls must come from our own JS (custom header can't be sent cross-site)
     if request.method not in ("GET", "HEAD") and request.headers.get("x-requested-with") != "dashboard":
         raise HTTPException(403, "Bad request origin")
+    path = request.url.path
+    if config.REQUIRE_2FA and not getattr(u, "totp_enabled", False) and not _self_service(path):
+        raise HTTPException(403, "2FA_SETUP_REQUIRED")
+    if request.method not in ("GET", "HEAD") and role_of(u) != "admin" and not _self_service(path):
+        raise HTTPException(403, "Viewers can look but not change anything")
+    return u
+
+
+def admin_user(request: Request) -> User:
+    """Admin-only, even for reading (user list, audit log, alert settings, backups)."""
+    u = current_user(request)
+    if role_of(u) != "admin":
+        raise HTTPException(403, "Admins only")
     return u
 
 

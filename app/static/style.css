@@ -107,3 +107,96 @@ th { font-size: 11px; color: var(--muted); font-weight: 600; text-transform: upp
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; font-size: 13px; }
 .kv span { color: var(--muted, #8590a2); }
 .kv b { font-weight: 500; word-break: break-word; }
+
+/* ===================== hub ===================== */
+.view { display: none; } .view.active { display: block; }
+.small { font-size: 12px; } .tiny { font-size: 11px; } .center { text-align: center; } .wrap { white-space: normal; word-break: break-word; }
+.row.between { justify-content: space-between; } .grow { flex: 1; }
+.card .row.between h3 { margin: 0; }
+.warn { color: var(--amber); }
+.inp { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+.inp.sm { width: 70px; }
+.form.one { grid-template-columns: 1fr; }
+.brand-mark { width: 14px; height: 14px; border-radius: 4px; background: linear-gradient(135deg, var(--accent), var(--green)); display: inline-block; }
+
+header.topbar { gap: 10px; }
+#gnav { display: flex; gap: 2px; overflow-x: auto; margin-left: 8px; }
+#gnav button { display: inline-flex; align-items: center; gap: 7px; }
+.bd { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; display: inline-block; }
+.bd.up { background: var(--green); } .bd.down { background: var(--red); } .bd.kill { background: var(--amber); }
+.iconbtn { position: relative; background: none; border: 1px solid transparent; border-radius: 6px; padding: 6px 8px; color: var(--muted); cursor: pointer; }
+.iconbtn:hover { color: var(--text); border-color: var(--line); }
+.iconbtn .count { position: absolute; top: -3px; right: -4px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px;
+  background: var(--red); color: #fff; font: 600 10px/17px var(--mono); text-align: center; }
+.usermenu { position: relative; }
+#userBtn .role { font: 600 10px var(--mono); color: var(--muted); text-transform: uppercase; margin-left: 4px; }
+.menu { position: absolute; right: 0; top: calc(100% + 6px); min-width: 200px; background: var(--panel2); border: 1px solid var(--line);
+  border-radius: 8px; padding: 4px; z-index: 20; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.menu button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+.menu button:hover { background: var(--panel); }
+
+/* bot workspace bar */
+.wsbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.wsbar .brand { font-size: 16px; }
+.note.bad { background: #2a1115; border-color: #6b2029; color: #ffb3ba; margin-bottom: 14px; }
+
+/* overview */
+.ov-head { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 14px; gap: 12px; flex-wrap: wrap; }
+.big { font-size: 30px; font-weight: 600; }
+.bots3 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.botcard { border-top: 3px solid var(--line); }
+.botcard.st-on { border-top-color: var(--green); } .botcard.st-paused { border-top-color: var(--muted); }
+.botcard.st-kill { border-top-color: var(--amber); } .botcard.st-down { border-top-color: var(--red); }
+.botcard .bname { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.botcard .state { font: 600 11px var(--mono); text-transform: uppercase; color: var(--muted); letter-spacing: .06em; }
+.botcard.st-kill .state { color: var(--amber); } .botcard.st-down .state { color: var(--red); } .botcard.st-on .state { color: var(--green); }
+.bmain { display: flex; gap: 32px; margin: 12px 0; }
+.bmain .v { font-size: 22px; font-weight: 600; }
+.botcard .kv { margin-top: 6px; }
+.valgrid { display: grid; gap: 8px; }
+.val { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--panel2); }
+.val summary { cursor: pointer; display: flex; align-items: center; gap: 10px; list-style: none; }
+.val summary::-webkit-details-marker { display: none; }
+.val table { margin-top: 8px; }
+.val td { white-space: normal; vertical-align: top; }
+.light { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 8px; background: var(--muted); flex: none; vertical-align: 0; }
+.light.ok { background: var(--green); } .light.warn { background: var(--amber); } .light.fail { background: var(--red); }
+
+/* alerts */
+.alist { display: grid; gap: 6px; max-height: 70vh; overflow: auto; }
+#ovAlerts { display: grid; gap: 6px; }
+.alert { border: 1px solid var(--line); border-left: 3px solid var(--muted); border-radius: 6px; padding: 8px 10px; background: var(--panel2); }
+.alert.lvl-error { border-left-color: var(--red); } .alert.lvl-warn { border-left-color: var(--amber); } .alert.lvl-info { border-left-color: var(--accent); }
+.alert.unseen { box-shadow: inset 0 0 0 1px #2c3a4f; }
+.alert .row { gap: 4px 8px; }
+.pill.lvl-error { color: var(--red); } .pill.lvl-warn { color: var(--amber); } .pill.lvl-info { color: var(--accent); }
+.checks { display: grid; gap: 4px; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
+.check input { width: auto; }
+
+/* 2FA */
+.qr { background: #fff; padding: 10px; border-radius: 8px; width: 220px; margin: 8px auto; }
+.qr svg { display: block; width: 100%; height: auto; }
+.modal .card { max-height: 92vh; overflow: auto; }
+
+/* roles: viewers see everything but every control is hidden */
+.role-viewer .admin-only, .role-viewer .ctl, .role-viewer main .btn:not(.ro), .role-viewer header .ctl { display: none !important; }
+.role-viewer main select:not(.ro), .role-viewer main .form input { pointer-events: none; opacity: .75; }
+body:not(.role-admin) .admin-only { display: none !important; }
+
+/* login */
+.login .brand { font-size: 20px; margin-bottom: 2px; }
+.login-sub { margin: 0 0 16px; }
+.login .field { margin-bottom: 10px; }
+.btn.wide { width: 100%; margin-top: 4px; }
+.login-err { min-height: 20px; margin: 10px 0 0; }
+
+@media (max-width: 700px) {
+  header.topbar { padding: 8px 12px; }
+  #gnav { order: 10; width: 100%; margin-left: 0; }
+  .bmain { gap: 20px; }
+  .big { font-size: 24px; }
+}
+#sysSec td, #sysMig td, #pChecks td { white-space: normal; }
+.kpi .s { overflow-wrap: anywhere; }
+@media (max-width: 700px) { #userBtn .role { display: none; } header.topbar .btn { padding: 6px 10px; } }

@@ -1,10 +1,11 @@
 # All three bots in ONE stack — Portainer > Stacks > Add stack > Web editor (paste this file).
 # Load your variables from deploy/stack.env.example ("Load variables from .env file"). Guide: deploy/README.md
 #
-#   hub   Predictions Bot: the only container on Traefik. Serves its own dashboard at https://BOT_DOMAIN/,
-#         CPTB's at /cptb/ and PCBP's at /pcbp/ (behind its login), and learns from both.
-#   cptb  CPTB crypto bot      — private "bots" network only, no ports, no Traefik
-#   pcbp  PCBP                 — private "bots" network only, no ports, no Traefik
+#   hub   Predictions Bot + the ONE dashboard for all three bots, at https://BOT_DOMAIN/ (the only container on
+#         Traefik). Users with roles and 2FA, alerts (Discord, email, browser), audit log, daily backups.
+#         It controls CPTB and PCBP through their internal APIs, with a shared key per bot, and learns from both.
+#   cptb  CPTB crypto bot, headless — private "bots" network only, no ports, no dashboard of its own
+#   pcbp  PCBP, headless (control API only) — private "bots" network only, no ports
 #   migrate  runs once before the bots: copies each bot's data from its OLD volume (if you name it) into this
 #            stack's volume, leaving the original untouched. Never overwrites data that's already here.
 services:
@@ -34,9 +35,8 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
     environment:
-      ADMIN_USER: ${CPTB_ADMIN_USER:-admin}
-      ADMIN_PASSWORD: ${CPTB_ADMIN_PASSWORD:-${HUB_ADMIN_PASSWORD:?Set HUB_ADMIN_PASSWORD}}   # only used if CPTB has no user yet
-      SECRET_KEY: ${CPTB_SECRET_KEY:-}
+      HEADLESS: "true"                 # no pages or password logins: only the hub, with the key below
+      INTERNAL_TOKEN: ${CPTB_TOKEN:?Set CPTB_TOKEN (random, 32+ characters; the hub uses the same value)}
       ALPACA_PAPER_KEY: ${CPTB_ALPACA_PAPER_KEY:?Set CPTB_ALPACA_PAPER_KEY (CPTB's own Alpaca paper account)}
       ALPACA_PAPER_SECRET: ${CPTB_ALPACA_PAPER_SECRET:?Set CPTB_ALPACA_PAPER_SECRET}
       ALPACA_LIVE_KEY: ${CPTB_ALPACA_LIVE_KEY:-}
@@ -47,13 +47,12 @@ services:
       HOST: 0.0.0.0
       PORT: "8000"
       DATA_DIR: /data
-      BASE_PATH: /cptb                 # served through the hub at https://BOT_DOMAIN/cptb/
-      COOKIE_NAME: cptb_session        # its own login cookie, separate from the hub's
-      COOKIE_SECURE: "true"            # the browser reaches it over the hub's HTTPS
-      FORWARDED_ALLOW_IPS: "*"         # only the hub can reach it (private network, no ports)
     volumes:
       - cptb-data:/data
     networks: [bots]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${CPTB_MEM_LIMIT:-2g}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
       interval: 30s
@@ -69,10 +68,11 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
     environment:
-      PCBP_ROLE: all
+      PCBP_ROLE: bot                    # the trading loop only; the hub is its dashboard
       PCBP_OFFLINE: ${PCBP_OFFLINE:-auto}   # auto = offline simulator when no Alpaca keys are set
-      PCBP_DASHBOARD_HOST: 0.0.0.0      # reachable only on the private network; the hub puts its login in front
-      PCBP_DASHBOARD_PORT: "8501"
+      PCBP_API_PORT: "8502"             # control API for the hub, on the private network only
+      PCBP_API_HOST: 0.0.0.0
+      PCBP_API_TOKEN: ${PCBP_TOKEN:?Set PCBP_TOKEN (random, 32+ characters; the hub uses the same value)}
       PCBP_CONFIG: /app/config/config.yaml
       PCBP_DATA_DIR: /app/data
       ALPACA_API_KEY_ID: ${PCBP_ALPACA_KEY_ID:-}
@@ -86,6 +86,13 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    mem_limit: ${PCBP_MEM_LIMIT:-512m}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8502/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
 
   hub:
@@ -112,8 +119,20 @@ services:
       COOKIE_NAME: pb_session
       COOKIE_SECURE: "true"            # served over HTTPS by Traefik
       FORWARDED_ALLOW_IPS: "*"         # only Traefik can reach it (no published port)
+      REQUIRE_2FA: ${REQUIRE_2FA:-true}
       CPTB_URL: http://cptb:8000       # the other bots, over the private network
-      PCBP_URL: http://pcbp:8501
+      CPTB_TOKEN: ${CPTB_TOKEN:?Set CPTB_TOKEN}
+      PCBP_URL: http://pcbp:8502
+      PCBP_TOKEN: ${PCBP_TOKEN:?Set PCBP_TOKEN}
+      ALERT_DISCORD_WEBHOOK: ${ALERT_DISCORD_WEBHOOK:-}   # alerts: can also be set on the dashboard's Alerts page
+      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      BACKUP_DIR: /backups
       CPTB_DATA_DIR: /advisors/cptb    # their data, read-only, for learning from them
       PCBP_DATA_DIR: /advisors/pcbp
       PCBP_BAR_INTERVAL: ${PCBP_BAR_INTERVAL:-1Min}   # = bar_interval in PCBP's config.yaml
@@ -122,7 +141,11 @@ services:
       - hub-data:/data
       - cptb-data:/advisors/cptb:ro
       - pcbp-data:/advisors/pcbp:ro
+      - backups:/backups
     networks: [bots, traefik]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${HUB_MEM_LIMIT:-3g}
     labels:
       traefik.enable: "true"
       traefik.docker.network: ${TRAEFIK_NETWORK:-traefik}
@@ -135,6 +158,7 @@ services:
       traefik.http.middlewares.predictions-bot-headers.headers.contentTypeNosniff: "true"
       traefik.http.middlewares.predictions-bot-headers.headers.frameDeny: "true"
       traefik.http.middlewares.predictions-bot-headers.headers.referrerPolicy: same-origin
+      traefik.http.middlewares.predictions-bot-headers.headers.stsIncludeSubdomains: "false"
       traefik.http.services.predictions-bot.loadbalancer.server.port: "8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
@@ -153,6 +177,8 @@ volumes:
     name: ${CPTB_VOLUME:-bots_cptb_data}
   pcbp-data:
     name: ${PCBP_VOLUME:-bots_pcbp_data}
+  backups:                             # daily backups of all three bots (see deploy/README.md: Backups)
+    name: ${BACKUP_VOLUME:-bots_backups}
   # The bots' OLD volumes from their separate stacks, copied once by "migrate" (mounted read-only).
   # Leave a name blank if there's nothing to bring across; it then points at an empty placeholder.
   old-hub:

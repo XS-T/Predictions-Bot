@@ -2,35 +2,76 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Predictions Bot</title>
+<title>Bot Hub</title>
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/chart.umd.min.js"></script>
 </head>
 <body>
-<header>
-  <div class="brand"><span class="dot" id="engDot"></span>Predictions Bot</div>
-  <span class="badge paper" id="modeBadge">PAPER</span>
-  <span class="badge kill" id="killBadge" hidden>KILL SWITCH ON</span>
-  <nav id="nav">
-    <button data-tab="overview" class="active">Overview</button>
-    <button data-tab="trades">Trades</button>
-    <button data-tab="predictions">Predictions</button>
-    <button data-tab="learning">Learning</button>
-    <button data-tab="advisors">Advisors</button>
-    <button data-tab="settings">Settings</button>
-    <button data-tab="checks">Checks</button>
-    <button data-tab="logs">Logs</button>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark"></span>Bot Hub</div>
+  <nav id="gnav" aria-label="Main">
+    <button data-view="overview" class="active">Overview</button>
+    <button data-view="hub"><span class="bd" id="gdot-hub"></span>Predictions Bot</button>
+    <button data-view="cptb"><span class="bd" id="gdot-cptb"></span>CPTB</button>
+    <button data-view="pcbp"><span class="bd" id="gdot-pcbp"></span>PCBP</button>
+    <button data-view="alerts">Alerts</button>
+    <button data-view="system" class="admin-only">System</button>
+    <button data-view="users" class="admin-only">Users</button>
+    <button data-view="audit" class="admin-only">Audit</button>
   </nav>
-  <div class="botlinks" id="botLinks" title="The other bots, served through this hub"></div>
   <div class="spacer"></div>
-  <button class="btn" id="tradeBtn">Start trading</button>
-  <button class="btn danger" id="killBtn">Kill switch</button>
-  <button class="btn" id="logoutBtn" title="Log out">⎋</button>
+  <button class="btn ctl" id="pauseAllBtn" title="Pause new trades on every bot">Pause all</button>
+  <button class="btn danger ctl" id="killAllBtn" title="Kill switch on every bot">Kill all</button>
+  <button class="iconbtn" id="bellBtn" title="Alerts" aria-label="Alerts"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2Z"/></svg><span class="count" id="bellCount" hidden></span></button>
+  <div class="usermenu">
+    <button class="btn" id="userBtn"><span id="userName">…</span> <span class="role" id="userRole"></span></button>
+    <div class="menu" id="userMenu" hidden>
+      <button id="acctBtn">Account &amp; 2FA</button>
+      <button id="notifyBtn">Enable desktop alerts</button>
+      <button id="logoutBtn">Sign out</button>
+    </div>
+  </div>
 </header>
 
 <main>
-  <div id="botStatus" class="status-strip"><span class="spin" id="bsSpin"></span><span id="bsText">Connecting…</span>
-    <button class="btn" id="notifyBtn" style="margin-left:auto;padding:4px 10px;font-size:12px">Enable desktop alerts</button></div>
+  <!-- ======================= OVERVIEW: all bots ======================= -->
+  <section class="view active" id="view-overview">
+    <div class="ov-head">
+      <div><div class="muted small">Total equity across bots</div><div class="big mono" id="ovTotal">—</div></div>
+      <div class="muted small" id="ovUpdated"></div>
+    </div>
+    <div class="grid bots3" id="botCards"></div>
+    <div class="grid two" style="margin-top:14px">
+      <div class="card"><div class="row between"><h3>Is each bot's trading and learning working?</h3>
+        <button class="btn ro" id="valRefresh">Re-check now</button></div>
+        <div id="valGrid" class="valgrid"><p class="muted">Checking…</p></div></div>
+      <div class="card"><div class="row between"><h3>Recent alerts</h3><button class="btn ro" data-goto="alerts">All alerts</button></div>
+        <div id="ovAlerts"></div></div>
+    </div>
+  </section>
+
+  <!-- ======================= BOT WORKSPACE (Predictions Bot / CPTB) ======================= -->
+  <section class="view" id="view-bot">
+  <div class="wsbar">
+    <div class="brand"><span class="dot" id="engDot"></span><span id="wsName">Predictions Bot</span></div>
+    <span class="badge paper" id="modeBadge">PAPER</span>
+    <span class="badge kill" id="killBadge" hidden>KILL SWITCH ON</span>
+    <nav id="nav">
+      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="trades">Trades</button>
+      <button data-tab="predictions">Predictions</button>
+      <button data-tab="learning">Learning</button>
+      <button data-tab="advisors" id="advTabBtn">Advisors</button>
+      <button data-tab="settings">Settings</button>
+      <button data-tab="checks">Checks</button>
+      <button data-tab="logs">Logs</button>
+    </nav>
+    <div class="spacer"></div>
+    <button class="btn" id="tradeBtn">Start trading</button>
+    <button class="btn danger" id="killBtn">Kill switch</button>
+  </div>
+  <div id="wsDown" class="note bad" hidden></div>
+  <div id="botStatus" class="status-strip"><span class="spin" id="bsSpin"></span><span id="bsText">Connecting…</span></div>
   <div id="pwNote" class="note" style="margin-bottom:14px" hidden></div>
 
   <!-- OVERVIEW -->
@@ -157,12 +198,6 @@
       <p class="muted" style="font-size:12px;margin:10px 0 0">Short horizons: fees and spread eat most of the move, so it's nearly impossible to profit. Long horizons: fewer
         graded predictions, slower feedback, and more overnight risk per trade. "Random entry" shows how hard it is: what buying at a random time under the same rules would have returned.</p>
     </div>
-    <div class="grid two" style="margin-top:14px">
-      <div class="card"><h3>Change password</h3>
-        <div class="field"><label>Current</label><input id="pwCur" type="password" autocomplete="current-password"></div>
-        <div class="field" style="margin-top:8px"><label>New (10+ chars)</label><input id="pwNew" type="password" autocomplete="new-password"></div>
-        <div class="row" style="margin-top:10px"><button class="btn" id="pwBtn">Update password</button></div></div>
-    </div>
   </section>
 
   <!-- ADVISORS: learning from CPTB and PCBP -->
@@ -213,13 +248,128 @@
       <button class="btn" id="logRefresh">Refresh</button></div>
       <div class="log" id="log"></div></div>
   </section>
+  </section>
+
+  <!-- ======================= PCBP ======================= -->
+  <section class="view" id="view-pcbp">
+    <div class="wsbar">
+      <div class="brand"><span class="dot" id="pDot"></span>PCBP</div>
+      <span class="badge paper" id="pMode">PAPER</span>
+      <span class="badge kill" id="pKillBadge" hidden>KILL SWITCH ON</span>
+      <span class="badge" id="pPausedBadge" hidden>PAUSED</span>
+      <span class="muted small" id="pInfo"></span>
+      <div class="spacer"></div>
+      <button class="btn" id="pPauseBtn">Pause trading</button>
+      <button class="btn danger" id="pKillBtn">Kill switch</button>
+    </div>
+    <div id="pDown" class="note bad" hidden></div>
+    <div id="pOffline" class="note" hidden>PCBP is running on its offline simulator (no Alpaca keys), so it is learning from simulated prices, not the market.</div>
+    <div class="grid kpis" id="pKpis"></div>
+    <div class="grid halves" style="margin-top:14px">
+      <div class="card"><h3>Direction accuracy over time (rolling, per model)</h3><div class="chart-box"><canvas id="pAccChart"></canvas></div>
+        <p class="muted small" id="pAccNote"></p></div>
+      <div class="card"><h3>Is it working?</h3><div id="pChecks"></div></div>
+    </div>
+    <div class="grid two" style="margin-top:14px">
+      <div class="card"><h3>Models (online learning, one per coin)</h3><div class="tbl"><table id="pModels"></table></div></div>
+      <div class="card"><h3>Trade gate (overrides)</h3>
+        <p class="muted small" style="margin:0 0 10px">Changes apply on PCBP's next bar and are kept across restarts. Blank = use PCBP's config.yaml value.</p>
+        <div class="form one">
+          <div class="field"><label for="pConf">Confidence threshold (predicted return)</label><input id="pConf" type="number" step="any"><small id="pConfHelp"></small></div>
+          <div class="field"><label for="pPos">Max position size (fraction of equity)</label><input id="pPos" type="number" step="any"><small id="pPosHelp"></small></div>
+        </div>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="pSave">Save overrides</button><button class="btn" id="pClear">Use config.yaml values</button></div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><div class="row between"><h3>Positions (PCBP's account)</h3>
+      <button class="btn danger" id="pCloseAll">Close all</button></div><div class="tbl"><table id="pPos2"></table></div></div>
+    <div class="card" style="margin-top:14px"><div class="row between"><h3>Journal</h3>
+      <span class="row"><select id="pJType" class="btn ro"><option value="">Everything</option><option value="trade">Trades</option><option value="veto">Vetoes</option><option value="control">Hub actions</option><option value="bad_bar">Bad bars</option></select></span></div>
+      <div class="tbl"><table id="pJournal"></table></div></div>
+  </section>
+
+  <!-- ======================= ALERTS ======================= -->
+  <section class="view" id="view-alerts">
+    <div class="grid two">
+      <div class="card"><div class="row between"><h3>Alerts</h3>
+        <span class="row"><select id="alBot" class="btn ro"><option value="">All bots</option><option value="hub">Predictions Bot</option><option value="cptb">CPTB</option><option value="pcbp">PCBP</option><option value="all">Hub-wide</option></select>
+          <select id="alLevel" class="btn ro"><option value="">All levels</option><option value="error">Errors</option><option value="warn">Warnings</option><option value="info">Info</option></select>
+          <button class="btn ro" id="alSeen">Mark all read</button></span></div>
+        <div id="alList" class="alist"></div></div>
+      <div>
+        <div class="card"><h3>This browser</h3>
+          <p class="muted small" style="margin:0 0 10px">Pops up a desktop notification for every new alert while a dashboard tab is open.</p>
+          <button class="btn ro" id="notifyBtn2">Enable desktop alerts</button> <span class="muted small" id="notifyState"></span></div>
+        <div class="card admin-only" style="margin-top:14px"><h3>Where alerts are sent</h3>
+          <div class="form one">
+            <div class="field"><label for="alHook">Discord webhook URL</label><input id="alHook" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/…"><small id="alHookNow"></small></div>
+            <div class="field"><label for="alTo">Email to (comma separated)</label><input id="alTo" type="email" multiple></div>
+            <div class="field"><label for="alHost">SMTP server</label><input id="alHost" placeholder="smtp.example.com"></div>
+            <div class="row"><div class="field grow"><label for="alPort">Port</label><input id="alPort" type="number"></div>
+              <div class="field grow"><label for="alSec">Security</label><select id="alSec"><option value="starttls">STARTTLS (587)</option><option value="ssl">SSL/TLS (465)</option><option value="none">None (25)</option></select></div></div>
+            <div class="field"><label for="alUser">SMTP username</label><input id="alUser" autocomplete="off"></div>
+            <div class="field"><label for="alPass">SMTP password</label><input id="alPass" type="password" autocomplete="new-password"><small id="alPassNow"></small></div>
+            <div class="field"><label for="alFrom">From address</label><input id="alFrom" placeholder="bots@example.com"></div>
+            <div class="field"><label for="alMin">Send to Discord/email from level</label><select id="alMin"><option value="info">Info and up (every trade)</option><option value="warn">Warnings and errors</option><option value="error">Errors only</option></select></div>
+            <div class="field"><label>Events</label><div id="alEvents" class="checks"></div></div>
+          </div>
+          <div class="row" style="margin-top:12px"><button class="btn primary" id="alSave">Save</button><button class="btn" id="alTest">Send a test alert</button>
+            <button class="btn" id="alClearHook">Remove webhook</button></div>
+          <div class="log small" id="alTestOut" style="margin-top:8px"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= SYSTEM ======================= -->
+  <section class="view" id="view-system">
+    <div class="grid kpis" id="sysKpis"></div>
+    <div class="grid two" style="margin-top:14px">
+      <div class="card"><div class="row between"><h3>Backups</h3><span class="row"><button class="btn primary" id="bkRun">Back up now</button></span></div>
+        <p class="muted small" id="bkNote" style="margin:0 0 10px"></p>
+        <div class="tbl"><table id="bkTbl"></table></div>
+        <div class="row" style="margin-top:12px"><label class="muted small" for="bkHour">Daily at hour</label><input id="bkHour" type="number" min="-1" max="23" class="inp sm">
+          <label class="muted small" for="bkKeep">keep days</label><input id="bkKeep" type="number" min="1" max="365" class="inp sm">
+          <button class="btn" id="bkSave">Save schedule</button></div>
+        <p class="muted small">Restore: see "Restoring a backup" in deploy/README.md (stop the stack, run one command, start it).</p></div>
+      <div class="card"><h3>Security</h3><div id="sysSec"></div>
+        <h3 style="margin-top:16px">Hub monitor</h3><div id="sysMon"></div></div>
+    </div>
+    <div class="grid two" style="margin-top:14px">
+      <div class="card"><h3>Storage</h3><div class="tbl"><table id="sysDisk"></table></div></div>
+      <div class="card"><h3>Data migration into this stack</h3><div class="tbl"><table id="sysMig"></table></div></div>
+    </div>
+  </section>
+
+  <!-- ======================= USERS ======================= -->
+  <section class="view" id="view-users">
+    <div class="grid two">
+      <div class="card"><h3>Users</h3><div class="tbl"><table id="usrTbl"></table></div>
+        <p class="muted small">Admins control everything. Viewers see everything but can't change anything. Every account must set up 2FA at first sign-in.</p></div>
+      <div class="card"><h3>Add a user</h3>
+        <div class="form one">
+          <div class="field"><label for="nuName">Username</label><input id="nuName" autocomplete="off"></div>
+          <div class="field"><label for="nuPw">Temporary password (10+ characters)</label><input id="nuPw" type="password" autocomplete="new-password"></div>
+          <div class="field"><label for="nuRole">Role</label><select id="nuRole"><option value="viewer">Viewer (read-only)</option><option value="admin">Admin (full control)</option></select></div>
+        </div>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="nuAdd">Add user</button></div></div>
+    </div>
+  </section>
+
+  <!-- ======================= AUDIT ======================= -->
+  <section class="view" id="view-audit">
+    <div class="card"><div class="row between"><h3>Audit log: every sign-in and every change</h3>
+      <span class="row"><select id="auBot" class="btn ro"><option value="">All</option><option value="hub">Predictions Bot / hub</option><option value="cptb">CPTB</option><option value="pcbp">PCBP</option><option value="all">All bots at once</option></select>
+        <input id="auUser" class="inp" placeholder="user"><button class="btn ro" id="auGo">Filter</button></span></div>
+      <div class="tbl"><table id="auTbl"></table></div>
+      <div class="row" style="margin-top:10px"><button class="btn ro" id="auMore">Load older</button></div></div>
+  </section>
 </main>
 
 <!-- Go-live modal -->
 <div class="modal" id="liveModal"><div class="card">
   <h3>Switch to live trading</h3>
-  <p>The bot will place <b>real orders</b> on your Alpaca live account, capped at the live capital limit in Settings. It starts <b>paused</b> — you turn trading on yourself afterwards.</p>
-  <div class="field"><label>Your dashboard password</label><input id="livePw" type="password"></div>
+  <p><b id="liveWho">This bot</b> will place <b>real orders</b> on its Alpaca live account, within the spending limits in Settings. It starts <b>paused</b> — you turn trading on yourself afterwards.</p>
+  <div class="field"><label for="livePw">Your dashboard password</label><input id="livePw" type="password" autocomplete="current-password"></div>
+  <div class="field" style="margin-top:8px"><label for="liveCode">2FA code</label><input id="liveCode" inputmode="numeric" maxlength="7" autocomplete="one-time-code"></div>
   <div class="field" style="margin-top:8px"><label>Type <b>GO LIVE</b> to confirm</label><input id="liveConfirm"></div>
   <div class="row" style="margin-top:14px"><button class="btn danger" id="liveGo">Switch to live</button><button class="btn" id="liveCancel">Cancel</button></div>
   <p class="neg" id="liveErr"></p>
@@ -227,14 +377,42 @@
 
 <!-- Kill modal -->
 <div class="modal" id="killModal"><div class="card">
-  <h3>Kill switch</h3>
-  <p>Stops all new trades immediately.</p>
+  <h3 id="killTitle">Kill switch</h3>
+  <p id="killText">Stops all new trades immediately.</p>
   <div class="row"><button class="btn danger" id="killOnly">Stop new trades</button>
     <button class="btn danger" id="killClose">Stop + sell everything</button>
     <button class="btn" id="killCancel">Cancel</button></div>
 </div></div>
 
+<!-- Account: password + 2FA -->
+<div class="modal" id="acctModal"><div class="card">
+  <div class="row between"><h3>Your account</h3><button class="iconbtn" id="acctClose" aria-label="Close">✕</button></div>
+  <div id="twofaBox"></div>
+  <h3 style="margin-top:18px">Change password</h3>
+  <div class="field"><label for="pwCur">Current</label><input id="pwCur" type="password" autocomplete="current-password"></div>
+  <div class="field" style="margin-top:8px"><label for="pwNew">New (10+ characters)</label><input id="pwNew" type="password" autocomplete="new-password"></div>
+  <div class="row" style="margin-top:10px"><button class="btn" id="pwBtn">Update password</button></div>
+</div></div>
+
+<!-- Required 2FA enrollment (blocks the dashboard until done) -->
+<div class="modal" id="gateModal"><div class="card">
+  <h3>Set up two-factor sign-in</h3>
+  <p class="small">This dashboard can move real money, so every account needs an authenticator app (Google Authenticator, 1Password, Authy, Microsoft Authenticator…).</p>
+  <div id="gateBox"></div>
+  <div class="row" style="margin-top:12px"><button class="btn" id="gateLogout">Sign out</button></div>
+</div></div>
+
+<!-- Kill all -->
+<div class="modal" id="killAllModal"><div class="card">
+  <h3>Kill switch on every bot</h3>
+  <p>Stops new trades on the Predictions Bot, CPTB and PCBP at once. Each stays stopped until you reset it on its own page.</p>
+  <div class="row"><button class="btn danger" id="kaOnly">Stop all new trades</button>
+    <button class="btn danger" id="kaClose">Stop + sell everything</button><button class="btn" id="kaCancel">Cancel</button></div>
+  <div class="log small" id="kaOut" style="margin-top:8px"></div>
+</div></div>
+
 <div id="toast"></div>
 <script src="/static/app.js"></script>
+<script src="/static/hub.js"></script>
 </body>
 </html>

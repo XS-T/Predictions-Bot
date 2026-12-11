@@ -30,21 +30,26 @@ It also gets whether the two agree. From those plus its own technical inputs, th
 
 **Hourly candles, 1-day horizon by default.** It decides every hour, using CPTB's latest 4-hour view and PCBP's last hour of 1-minute calls. The horizon is configurable, and the horizon check below still applies.
 
-### One stack for all three bots: this bot is the hub
+### One dashboard and one stack for all three bots: this bot is the hub
 
-**Deployment:** `deploy/stack.yml` runs CPTB, PCBP and this bot together, plus a one-time `migrate` step:
-- **Traefik:** only this bot is on it, at `https://BOT_DOMAIN/`.
-- **The other two:** CPTB and PCBP have no Traefik and no published ports. They sit on a private `bots` Docker network.
-- **Their dashboards:** this bot serves them at `/cptb/` and `/pcbp/`, behind its login. The header has links to both, with a dot showing whether each is up.
-- **Learning from them:** it reads both bots' data volumes read-only.
-- **Your existing data:** `migrate` copies CPTB's and PCBP's existing volumes into the stack once, checks the copy, and leaves the originals untouched. It never overwrites, and it refuses to copy from a bot that's still running.
+**The dashboard** at `https://BOT_DOMAIN/` controls the Predictions Bot, CPTB and PCBP:
+- **Overview:** every bot's equity, positions, model and state, plus a live check of whether each bot's trading and learning is working (data fresh, model trained and beating a coin flip, predictions being made and graded, broker reachable, kill switch clear…).
+- **Bot pages:** the Predictions Bot and CPTB get the full set of tabs (trades, predictions, learning, settings, checks, logs). PCBP's page has its models and accuracy history, positions, trade gate, journal and controls.
+- **Controls:** start/pause, kill switch, close positions, settings, retrain and go live for each bot, plus **Pause all** and **Kill all**.
+- **Users:** admins (full control) and viewers (read-only), each with 2FA. Going live needs the person's password and a 2FA code.
+- **Alerts:** Discord, email and browser notifications. **Audit log:** every sign-in and change. **Backups:** daily, of all three bots.
 
-Full steps, including moving over from separate stacks: [deploy/README.md](deploy/README.md).
+**How it reaches the other bots:** CPTB and PCBP run headless on a private `bots` Docker network, with no Traefik, no published ports and no login. The hub's server calls their APIs with a shared key per bot and names the hub user acting, so each bot's own log says who did what. It also reads both bots' data volumes read-only to learn from them.
+
+**Your existing data:** `migrate` copies CPTB's and PCBP's existing volumes into the stack once, checks the copy, and leaves the originals untouched. It never overwrites, and it refuses to copy from a bot that's still running.
+
+Full steps, the runbook and restoring backups: [deploy/README.md](deploy/README.md).
 
 **Other details:**
-- **Running locally (`run.bat`):** set `CPTB_DATA_DIR` and `PCBP_DATA_DIR` in `.env` to the two bots' `data` folders, and optionally `CPTB_URL` / `PCBP_URL` to their dashboards.
+- **Running locally (`run.bat`):** set `CPTB_DATA_DIR` and `PCBP_DATA_DIR` in `.env` to the two bots' `data` folders, and `CPTB_URL`/`CPTB_TOKEN` and `PCBP_URL`/`PCBP_TOKEN` to control them.
 - **PCBP's candle size and horizon** aren't stored in its files. If you changed `bar_interval` or `horizon_bars` in PCBP's `config.yaml`, set `PCBP_BAR_INTERVAL` / `PCBP_HORIZON_BARS` to match (defaults `1Min` / `5`).
-- **If either bot isn't reachable,** this bot keeps working without it, and the Advisors tab says why.
+- **If either bot isn't reachable,** this bot keeps working without it; the dashboard shows it as not answering and sends a "bot down" alert.
+- **Tests:** `pip install -r requirements-dev.txt && pytest` (trading, learning and the hub: logins, 2FA, roles, audit, alerts, backups, connectors). They run on every push.
 
 ---
 
