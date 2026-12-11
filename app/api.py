@@ -587,7 +587,7 @@ RANGES = {
     "max_per_trade_usd": (0, 1e8), "max_daily_spend_usd": (0, 1e8), "auto_pick_count": (1, 30), "max_data_age_hours": (1, 48), "max_gap_hours": (0, 48),
     "bad_tick_sigma": (3, 100), "max_quote_deviation": (0.002, 0.5), "ood_max_features": (1, 30),
     "max_model_disagreement": (0.05, 1.0), "recency_half_life_days": (14, 3650),
-    "trade_learning_min_graded": (0, 100000), "trade_learning_min_auc": (0.5, 0.8),
+    "trade_learning_min_graded": (0, 100000), "minute_history_days": (0, 5000), "trade_learning_min_auc": (0.5, 0.8),
     "pcbp_history_days": (2, 365), "advisor_lookback": (10, 1000),
 }
 

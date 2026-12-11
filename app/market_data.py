@@ -225,6 +225,20 @@ def load_candles(symbol: str, timeframe: str = "1h", limit: int | None = None) -
     return df
 
 
+def load_candles_between(symbol: str, since: int | None, until: int | None = None) -> pd.DataFrame:
+    """Hourly candles with open time in [since, until)."""
+    with session() as s:
+        q = select(Candle.ts, Candle.open, Candle.high, Candle.low, Candle.close, Candle.volume) \
+            .where(Candle.symbol == symbol)
+        if since is not None:
+            q = q.where(Candle.ts >= since)
+        if until is not None:
+            q = q.where(Candle.ts < until)
+        rows = s.execute(q.order_by(Candle.ts)).all()
+    return pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "volume"]).drop_duplicates("ts") \
+        .reset_index(drop=True)
+
+
 def resample_4h(df: pd.DataFrame) -> pd.DataFrame:
     g = df.assign(bucket=(df["ts"] // (4 * HOUR)) * (4 * HOUR)).groupby("bucket")
     out = pd.DataFrame({

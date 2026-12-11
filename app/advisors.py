@@ -15,17 +15,15 @@ recorded every hour (AdvisorSignal) and training prefers those recordings over r
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import sqlite3
 import threading
 import time
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from . import config
@@ -200,7 +198,9 @@ def cptb_live(sym: str, T: int, snap: dict | None) -> float | None:
         f = f[f["ts"] + tf_seconds(tf) <= T]
         if not len(f):
             return None
-        return float(model.predict_proba(f.iloc[[-1]][FEATURES])[:, 1][0])
+        from .mtf import attach as attach_mtf
+        row = attach_mtf(f.iloc[-60:], sym, tf_seconds(tf)).iloc[[-1]]  # CPTB's models read every candle size too
+        return float(model.predict_proba(row)[:, 1][0])  # each model picks the inputs it was trained on
     except Exception as e:
         status["cptb"]["model_error"] = f"{type(e).__name__}: {e}"
         return None
@@ -222,90 +222,21 @@ def pcbp_models() -> dict[str, pc.PCBPModel]:
         return {}
 
 
-def _synthetic_minutes(sym: str, start: int, end: int, bar: int) -> list[dict]:
-    """Demo mode: short candles that wander between the stored hourly closes (deterministic per hour)."""
-    from .market_data import load_candles
-    h = load_candles(sym, "1h")
-    if not len(h):
-        return []
-    rows = []
-    hts, hc = h["ts"].to_numpy(int), h["close"].to_numpy(float)
-    per = 3600 // bar
-    for k in range(1, len(hts)):
-        t0 = hts[k]
-        if t0 + 3600 <= start or t0 >= end:
-            continue
-        seed = int(hashlib.md5(f"{sym}{t0}".encode()).hexdigest()[:8], 16)
-        rng = np.random.default_rng(seed)
-        a, b = np.log(hc[k - 1]), np.log(hc[k])
-        steps = rng.normal(0, 0.0012, per)
-        path = np.cumsum(steps)
-        path = a + path - np.linspace(0, 1, per) * (path[-1] - (b - a))  # bridge: ends at the hourly close
-        closes = np.exp(path)
-        opens = np.r_[np.exp(a), closes[:-1]]
-        for m in range(per):
-            ts = int(t0 + m * bar)
-            if start <= ts < end:
-                hi = max(opens[m], closes[m]) * (1 + abs(rng.normal(0, 0.0004)))
-                lo = min(opens[m], closes[m]) * (1 - abs(rng.normal(0, 0.0004)))
-                rows.append({"ts": ts, "open": opens[m], "high": hi, "low": lo, "close": closes[m],
-                             "volume": float(rng.lognormal(0, 0.6))})
-    return rows
-
-
-def _fetch_minutes(sym: str, start: int, end: int) -> list[dict]:
-    bar = pcbp_bar_seconds()
-    if config.DATA_SOURCE == "synthetic":
-        return _synthetic_minutes(sym, start, end, bar)
-    from .market_data import data_client
-    rows = data_client().bars([sym], start, end - 1, config.PCBP_BAR_INTERVAL).get(sym, [])
-    out = []
-    for b in rows:
-        ts = int(datetime.fromisoformat(b["t"].replace("Z", "+00:00")).timestamp())
-        if start <= ts < end:
-            out.append({"ts": ts, "open": float(b["o"]), "high": float(b["h"]), "low": float(b["l"]),
-                        "close": float(b["c"]), "volume": float(b["v"])})
-    return out
-
-
 def sync_minutes(symbols: list[str], days: int, min_interval: float = 55.0) -> int:
-    """Keep `days` of short candles for each coin that has a PCBP model. Cheap to call often."""
-    if time.time() - _cache.get("minutes_synced", 0) < min_interval:
-        return 0
-    _cache["minutes_synced"] = time.time()
-    bar = pcbp_bar_seconds()
-    end = (now() // bar) * bar  # only fully closed candles
-    keep_from = end - days * 86400
-    added = 0
-    for sym in [s for s in symbols if s in pcbp_models()]:
-        try:
-            with session() as s:
-                last = s.scalar(select(func.max(MinuteCandle.ts)).where(MinuteCandle.symbol == sym))
-                first = s.scalar(select(func.min(MinuteCandle.ts)).where(MinuteCandle.symbol == sym))
-            start = keep_from if last is None else max(keep_from, int(last) - 2 * bar)
-            rows = _fetch_minutes(sym, start, end) if start < end else []
-            if first is not None and first > keep_from + 86400:  # history setting was raised: fetch the older part once
-                rows = _fetch_minutes(sym, keep_from, int(first)) + rows
-            with session() as s:
-                for i in range(0, len(rows), 500):
-                    stmt = sqlite_insert(MinuteCandle).values([{"symbol": sym, **r} for r in rows[i:i + 500]])
-                    s.execute(stmt.on_conflict_do_update(
-                        index_elements=["symbol", "ts"],
-                        set_={k: stmt.excluded[k] for k in ("open", "high", "low", "close", "volume")}))
-                s.execute(delete(MinuteCandle).where(MinuteCandle.symbol == sym, MinuteCandle.ts < keep_from - 86400))
-            added += len(rows)
-            status["minutes"][sym] = {"ok": True, "synced_at": now(), "added": len(rows)}
-        except Exception as e:
-            status["minutes"][sym] = {"ok": False, "error": f"{type(e).__name__}: {e}", "synced_at": now()}
-    return added
+    """Kept for compatibility: the 1-minute store is now shared and kept in sync by app/minutes.py (all history,
+    for the multi-timeframe view). PCBP's view reads the last `pcbp_history_days` of it."""
+    return 0
 
 
 def load_minutes(sym: str) -> pd.DataFrame:
-    with session() as s:
-        rows = s.execute(select(MinuteCandle.ts, MinuteCandle.open, MinuteCandle.high, MinuteCandle.low,
-                                MinuteCandle.close, MinuteCandle.volume)
-                         .where(MinuteCandle.symbol == sym).order_by(MinuteCandle.ts)).all()
-    return pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "volume"])
+    """PCBP's candles: the last `pcbp_history_days` of the shared 1-minute store, at PCBP's candle size."""
+    from . import minutes
+    from .db import get_setting
+    from .mtf import resample
+    days = int(get_setting("pcbp_history_days", 90) or 90)
+    m = minutes.load(sym, since=now() - days * 86400)
+    bar = pcbp_bar_seconds()
+    return m if bar == 60 else resample(m, bar, 60)
 
 
 def pcbp_replay(sym: str, model: pc.PCBPModel) -> pd.DataFrame:

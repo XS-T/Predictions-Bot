@@ -69,7 +69,12 @@ def _holdout_auc(df):
     from app.models import GBM
     st = {**ST, "fee_rate": 0.0, "slippage": 0.0, "stop_atr_mult": 50.0, "tp_atr_mult": 50.0, "horizon_hours": 1,
           "trailing_stop": False, "min_edge": 0.0}
-    f = add_realistic_labels(build_features(df), df, 3600, st).dropna(subset=["y"] + FEATURES[:20])
+    from app import mtf
+    empty = df.iloc[0:0]
+    data = {"1m": empty, "5m": empty, "15m": empty, "1h": df, "4h": mtf.resample(df, 14400, 3600),
+            "1d": mtf.resample(df, 86400, 3600)}  # the full input set, every candle size the series has
+    f = mtf.attach(build_features(df), "X", 3600, data)
+    f = add_realistic_labels(f, df, 3600, st).dropna(subset=["y"] + FEATURES[:20])
     assert f["y"].nunique() == 2
     cut = int(len(f) * 0.8)
     tr, te = f.iloc[:cut - 10], f.iloc[cut:]

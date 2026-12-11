@@ -41,9 +41,18 @@ class Alpaca:
         if host == "data.alpaca.markets":
             if path.endswith("/bars"):
                 syms = q["symbols"].split(","); a, b = parse(q["start"]), parse(q["end"]); tok = int(q.get("page_token") or 0)
-                rows = [(s, t) for s in syms for t in sorted(self.ser[s]) if a <= t <= b]; page = rows[tok:tok + int(q["limit"])]; bars = {}
+                if q["timeframe"] == "1Min":  # minutes: a smooth path between the hourly prices (like Alpaca: only where it has data)
+                    lo, hi = min(self.ser[syms[0]]), max(self.ser[syms[0]]) + H
+                    rows = [(s, t) for s in syms for t in range(max(a, lo) // 60 * 60, min(b, hi - 60) + 1, 60) if t >= a]
+                    def px_at(s, t):
+                        h0 = t // H * H; p0 = self.ser[s].get(h0); p1 = self.ser[s].get(h0 + H, p0)
+                        return p0 * (p1 / p0) ** ((t - h0) / H)
+                else:
+                    rows = [(s, t) for s in syms for t in sorted(self.ser[s]) if a <= t <= b]
+                    def px_at(s, t): return self.ser[s][t]
+                page = rows[tok:tok + int(q["limit"])]; bars = {}
                 for s, t in page:
-                    c = self.ser[s][t]; bars.setdefault(s, []).append({"t": iso(t), "o": c, "h": c * 1.003, "l": c * .997, "c": c, "v": random.random() * 10 + 1})
+                    c = px_at(s, t); bars.setdefault(s, []).append({"t": iso(t), "o": c, "h": c * 1.003, "l": c * .997, "c": c, "v": random.random() * 10 + 1})
                 nxt = tok + len(page); return httpx.Response(200, json={"bars": bars, "next_page_token": str(nxt) if nxt < len(rows) else None})
             if path.endswith("/latest/quotes"):
                 return httpx.Response(200, json={"quotes": {s: {"bp": self.px(s) * .9995, "ap": self.px(s) * 1.0005} for s in q["symbols"].split(",")}})

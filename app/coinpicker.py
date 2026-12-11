@@ -19,6 +19,7 @@ import numpy as np
 from sqlalchemy import select
 
 from .db import CoinScan, ModelVersion, get_settings, log, now, session, set_setting
+from . import mtf
 from .features import FEATURES, add_realistic_labels, build_features
 from .market_data import BENCH, get_prices, load_candles, sync_candles
 
@@ -68,6 +69,7 @@ def score_coin(sym, st, brain, per_symbol, btc4):
         return out
     sim_st = {**st, "slippage": hs}
     f = build_features(df4, None if sym == BENCH else btc4)
+    f = mtf.attach(f, sym, tfs)
     from .advisors import attach
     f = attach(f, sym, tfs, st)  # the model also reads CPTB's and PCBP's opinions
     f = add_realistic_labels(f, hourly, tfs, sim_st)

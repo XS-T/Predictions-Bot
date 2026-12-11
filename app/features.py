@@ -2,11 +2,15 @@
 import numpy as np
 import pandas as pd
 
-FEATURES = [
+from .mtf import MTF_FEATURES
+
+BASE_FEATURES = [
     "r1", "r3", "r6", "r12", "r24", "vol12", "vol48", "vol_ratio", "rsi14", "macd_h", "bb_pb", "bb_w",
     "atr_pct", "ema20_d", "ema50_d", "ema200_d", "vol_z", "range_pos24", "dd100", "body", "upper_wick",
     "lower_wick", "hour_sin", "hour_cos", "dow_sin", "dow_cos", "btc_r6", "btc_r24", "btc_vol48", "rel_btc24",
 ]
+# + the multi-timeframe view: the same market on 1m, 5m, 15m, 1h, 4h and 1d candles (app/mtf.py)
+FEATURES = BASE_FEATURES + MTF_FEATURES
 
 
 def _rsi(close: pd.Series, n=14):

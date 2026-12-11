@@ -205,6 +205,15 @@ Settings → **Prediction horizon** sets how far ahead it predicts, which is als
 - **The bot's own trades:** its closed trades go into training as examples too, with the features it saw when it bought, labelled by what really happened after Alpaca's fills and fees. Paper trades count 3×, live trades 6×.
 - **Grading the model:** it's always judged only on market data it has never seen.
 
+## It sees every candle size
+
+Each prediction sees the same market on **1m, 5m, 15m, 1h, 4h and 1d** candles at once, alongside the bot's own candle features. The bot keeps trading its own size.
+- **What's measured:** for each size, momentum over 1, 4 and 16 candles, volatility, RSI, distance from the 20-candle average, position in the 20-candle range, and unusual volume. That's 48 inputs, named like `1d_r16` (the last 16 days' move) or `1m_vol16` (the last 16 minutes' volatility).
+- **No peeking:** at a decision made when a candle closes, every size contributes only candles that had fully closed by then. A size with a data gap contributes nothing rather than old numbers. Tests check both.
+- **1-minute history:** all of it is downloaded from Alpaca (Settings → **1-minute history**, 0 = everything), and 5m and 15m are built from it. The first download runs in the background, shown in the status strip, and resumes after a restart; once it's complete the bot retrains once so the model sees every size. Expect roughly 150–250 MB per coin.
+- **Hourly, 4h and daily** come from the hourly store.
+- **Existing models keep working:** they use the inputs they were trained on, and a new model only replaces the current one if it scores better on unseen data.
+
 ## How the bot learns from its Alpaca trades
 
 **No trading until the predictions prove accurate.** While the checks below are failing, the bot buys nothing, on paper or live. It keeps predicting, grading and learning from price history, and stops, targets and exits still run on anything it already holds. Switching to live is also refused until they pass.
