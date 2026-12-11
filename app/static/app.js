@@ -146,6 +146,7 @@ const FIELDS = [
   ['auto_delete_retired', 'Auto-delete old models', 'bool', 'After each training run, remove retired models beyond the number below'],
   ['keep_retired_models', 'Retired models to keep', 'number', 'Newest ones kept for rollback'],
   ['history_days', 'History to learn from (days)', 'number', '0 = every bar Alpaca has (recommended); newer data still counts more'],
+  ['minute_history_days', '1-minute history (days)', 'number', '0 = everything Alpaca has. 1m, 5m and 15m candles are built from it for the multi-timeframe view'],
   ['recency_half_life_days', 'Recency half-life (days)', 'number', 'Newer data counts more'],
   ['min_edge', 'Min edge over costs (fraction)', 'number', 'Extra move needed to count as a win. 0.006 = 0.6%'],
 ];
@@ -204,7 +205,9 @@ function renderStatusStrip(s) {
   const locked = e.trading_locked && S.lock_trading_until_proven !== false;
   const trading = S.kill_switch ? 'kill switch ON' : !S.trading_enabled ? 'trading paused'
     : locked ? 'trading locked until predictions prove accurate (Learning tab)' : 'trading ON';
-  setStrip(lr && !lr.ok ? 'warn' : 'ready', `Ready — model v${m.version} · ${trading} · next candle ${ago(e.next_bar_close)}${res}`);
+  const mins = Object.values(e.minutes || {}), mDone = mins.length && mins.every(c => c.done);
+  const mtxt = !mins.length || mDone ? '' : ` · downloading 1-minute history ${Math.round(mins.reduce((t, c) => t + (c.pct || 0), 0) / mins.length)}%`;
+  setStrip(lr && !lr.ok ? 'warn' : 'ready', `Ready — model v${m.version} · ${trading} · next candle ${ago(e.next_bar_close)}${mtxt}${res}`);
 }
 function checkAlerts(s) {
   const lr = (s.model.meta || {}).last_result;

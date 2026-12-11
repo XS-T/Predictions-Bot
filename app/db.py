@@ -296,6 +296,7 @@ DEFAULT_SETTINGS = {
     "auto_threshold": True,           # let the bot tune entry_threshold from its track record
     # Trade data (closed trades as lessons, and the losing-setups filter) only counts once the model's graded
     # predictions have proven good: enough of them, real skill on unseen data, and honest confidence.
+    "minute_history_days": 0,           # 1-minute candles to keep: 0 = all Alpaca has (for the multi-timeframe view)
     "trade_learning_gate": True,
     "lock_trading_until_proven": True,  # no buying at all (paper or live) until the same checks pass
     "trade_learning_min_graded": 300,  # graded predictions first

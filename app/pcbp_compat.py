@@ -21,6 +21,7 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
 FEATURE_DIM = 12
+MTF_DIM = 40  # pcbp.mtf: 5 candle sizes x 8 measurements
 WARMUP = 30  # PCBP needs 30 bars in its window before it predicts
 
 
@@ -44,22 +45,28 @@ class PCBPModel:
 
     def __init__(self, d: dict, path: str = "", mtime: float = 0.0):
         self.n_features = int(d["n_features"])
+        if self.n_features not in (FEATURE_DIM, FEATURE_DIM + MTF_DIM):
+            raise ValueError(f"PCBP checkpoint has {self.n_features} inputs (expected {FEATURE_DIM} or {FEATURE_DIM + MTF_DIM})")
+        self.mtf = self.n_features == FEATURE_DIM + MTF_DIM
         self.w = np.asarray(d["w"], dtype=float)
         self.b = float(d["b"])
         self.f_mean = np.asarray(d["f_mean"], dtype=float)
         self.f_m2 = np.asarray(d["f_m2"], dtype=float)
-        self.f_count = float(d.get("f_count", 1.0))
-        if not math.isfinite(self.f_count) or self.f_count <= 0:
-            self.f_count = 1.0
-        if (self.n_features != FEATURE_DIM or self.w.shape != (FEATURE_DIM,) or self.f_mean.shape != (FEATURE_DIM,)
-                or self.f_m2.shape != (FEATURE_DIM,) or not np.isfinite(self.w).all()
+        try:  # one count for every input, or one per input (inputs added later have their own)
+            fc = np.broadcast_to(np.asarray(d.get("f_count", 1.0), dtype=float), (self.n_features,)).copy()
+        except (TypeError, ValueError):
+            fc = np.ones(self.n_features)
+        self.f_count = np.where(np.isfinite(fc) & (fc > 0), fc, 1.0)
+        N = self.n_features
+        if (self.w.shape != (N,) or self.f_mean.shape != (N,)
+                or self.f_m2.shape != (N,) or not np.isfinite(self.w).all()
                 or not np.isfinite(self.f_mean).all() or not np.isfinite(self.f_m2).all() or not math.isfinite(self.b)):
             raise ValueError("PCBP checkpoint has the wrong shape or non-finite values")
         self.kind = "neural" if d.get("kind") == "neural" else "linear"
         self.W, self.Bh, self.v, self.y_scale = [], [], None, 0.0
         if self.kind == "neural":
             hid = [int(h) for h in d.get("hidden") or []]
-            sizes = [FEATURE_DIM, *hid]
+            sizes = [N, *hid]
             self.W = [np.asarray(x, dtype=float) for x in d["W"]]
             self.Bh = [np.asarray(x, dtype=float) for x in d["Bh"]]
             self.v = np.asarray(d["v"], dtype=float)
@@ -82,7 +89,7 @@ class PCBPModel:
         }
 
     def standardise(self, X: np.ndarray) -> np.ndarray:
-        var = self.f_m2 / max(self.f_count - 1.0, 1.0)
+        var = self.f_m2 / np.maximum(self.f_count - 1.0, 1.0)
         return np.clip((X - self.f_mean) / np.sqrt(var + 1e-8), -10.0, 10.0)
 
     def predict(self, X: np.ndarray) -> np.ndarray:
@@ -171,10 +178,117 @@ def build_features(bars: pd.DataFrame) -> np.ndarray:
     return F
 
 
+# ---------------------------------------------------------------- PCBP's multi-timeframe view (pcbp/mtf.py)
+MTF_TIMEFRAMES = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
+MTF_NAMES = ["r1", "r4", "r16", "vol16", "rsi14", "ema20_d", "range_pos20", "vol_z"]
+MTF_KEEP = 120
+
+
+def _mclip(x: float) -> float:
+    return float(np.clip(x, -50.0, 50.0)) if math.isfinite(x) else 0.0
+
+
+def mtf_candle_features(o, h, lo, c, v) -> list[float]:
+    """Mirror of pcbp.mtf.candle_features (same order of operations, so the numbers match exactly)."""
+    n = len(c)
+    out = [0.0] * len(MTF_NAMES)
+    if n < 2:
+        return out
+    lc = np.log(np.maximum(c, 1e-12))
+    lr = np.diff(lc)
+    out[0] = _mclip(lc[-1] - lc[-2])
+    if n > 4:
+        out[1] = _mclip(lc[-1] - lc[-5])
+    if n > 16:
+        out[2] = _mclip(lc[-1] - lc[-17])
+        out[3] = _mclip(float(np.std(lr[-16:], ddof=1)))
+    if n > 15:
+        up = dn = 0.0
+        a = 1.0 / 14
+        first = True
+        for d in lr:
+            u, w = max(d, 0.0), max(-d, 0.0)
+            if first:
+                up, dn, first = u, w, False
+            else:
+                up, dn = up + a * (u - up), dn + a * (w - dn)
+        out[4] = 0.5 if dn <= 0 and up <= 0 else (1.0 if dn <= 0 else _mclip(1 - 1 / (1 + up / dn)))
+    if n >= 20:
+        ema = c[0]
+        k = 2.0 / 21
+        for x in c[1:]:
+            ema = ema + k * (x - ema)
+        out[5] = _mclip(c[-1] / ema - 1)
+        hi, low = float(np.max(h[-20:])), float(np.min(lo[-20:]))
+        out[6] = _mclip((c[-1] - low) / (hi - low)) if hi > low else 0.5
+        lv = np.log1p(np.maximum(v[-20:], 0.0))
+        sd = float(np.std(lv, ddof=1))
+        out[7] = _mclip((lv[-1] - lv.mean()) / sd) if sd > 0 else 0.0
+    return out
+
+
+def mtf_features(bars: pd.DataFrame, bar_seconds: float) -> np.ndarray:
+    """PCBP's 40 multi-timeframe inputs for EVERY bar, rebuilt from the bars the way pcbp.mtf.MultiTimeframe does it
+    live: a candle closes when its last bar arrives (or a later candle starts), features use the last 120 closed
+    candles, and a size whose newest closed candle is more than 3 candles old gives zeros."""
+    ts = bars["ts"].to_numpy(float)
+    cols = [bars[k].to_numpy(float) for k in ("open", "high", "low", "close", "volume")]
+    n = len(ts)
+    out = np.zeros((n, MTF_DIM))
+    for j, (tf, sec) in enumerate(MTF_TIMEFRAMES.items()):
+        closed: list[list[float]] = []
+        partial = None
+        cache_key, cache_val = None, [0.0] * len(MTF_NAMES)
+        last = -math.inf
+        for i in range(n):
+            t = ts[i]
+            if t <= last:
+                continue
+            last = t
+            o, h, lo, c, v = (x[i] for x in cols)
+            start = float(int(t // sec) * sec)
+            if partial is not None and partial[0] != start:
+                if not closed or partial[0] > closed[-1][0]:
+                    closed.append(partial)
+                partial = None
+            if partial is None:
+                if not (closed and start <= closed[-1][0]):
+                    partial = [start, o, h, lo, c, v]
+            else:
+                partial[2], partial[3], partial[4], partial[5] = max(partial[2], h), min(partial[3], lo), c, partial[5] + v
+            if partial is not None and t + bar_seconds >= start + sec:
+                if not closed or partial[0] > closed[-1][0]:
+                    closed.append(partial)
+                partial = None
+            if len(closed) > MTF_KEEP:
+                del closed[: len(closed) - MTF_KEEP]
+            dec = t + bar_seconds
+            rows = closed  # every closed candle ended by dec (closing happens at the bar that completes it)
+            if rows and dec - (rows[-1][0] + sec) > 3 * sec:
+                vals = [0.0] * len(MTF_NAMES)
+            else:
+                key = (len(rows), rows[-1][0] if rows else None)
+                if key != cache_key:
+                    a = np.asarray(rows, dtype=float) if rows else np.zeros((0, 6))
+                    cache_val = mtf_candle_features(a[:, 1], a[:, 2], a[:, 3], a[:, 4], a[:, 5]) if len(a) \
+                        else [0.0] * len(MTF_NAMES)
+                    cache_key = key
+                vals = cache_val
+            out[i, j * len(MTF_NAMES):(j + 1) * len(MTF_NAMES)] = vals
+    return out
+
+
+def model_inputs(model: "PCBPModel", bars: pd.DataFrame, bar_seconds: float) -> np.ndarray:
+    F = build_features(bars)
+    if getattr(model, "mtf", False):
+        F = np.hstack([F, mtf_features(bars, bar_seconds)])
+    return F
+
+
 def replay(model: PCBPModel, bars: pd.DataFrame, horizon_bars: int, bar_seconds: float) -> pd.DataFrame:
     """PCBP's prediction at every bar, plus what actually happened over its horizon (for its track record).
     Columns: ts, pred, actual (NaN until the horizon has passed), matures_at."""
-    F = build_features(bars)
+    F = model_inputs(model, bars, bar_seconds)
     ok = ~np.isnan(F).any(1)
     pred = np.full(len(bars), np.nan)
     if ok.any():

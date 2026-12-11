@@ -104,3 +104,24 @@ def test_hub_reproduces_pcbp_neural_predictions_exactly():
     import pytest
     with pytest.raises(ValueError):
         pc.PCBPModel(bad)
+
+
+def test_hub_rebuilds_pcbps_multi_timeframe_inputs_and_predictions_exactly():
+    """The fixture was made by PCBP's own engine code (its 12 features + the 5m..1d view, with missing minutes);
+    the hub's read-only copy must rebuild the same 52 inputs and the same predictions."""
+    from pathlib import Path
+    import time as _t
+    from app import pcbp_compat as pc
+    fx = json.loads((Path(__file__).parent / "fixtures" / "pcbp_mtf_checkpoint.json").read_text())
+    m = pc.PCBPModel(fx["checkpoint"])
+    assert m.mtf and m.n_features == 52
+    bars = pd.DataFrame(fx["bars"], columns=["ts", "open", "high", "low", "close", "volume"])
+    t0 = _t.time()
+    X = pc.model_inputs(m, bars, 60.0)
+    took = _t.time() - t0
+    for c in fx["check"]:
+        assert np.allclose(X[c["i"]], c["x"], rtol=0, atol=1e-9), c["i"]
+    rep = pc.replay(m, bars, 5, 60.0)
+    got = rep["pred"].to_numpy()[[c["i"] for c in fx["check"]]]
+    assert np.allclose(got, [c["pred"] for c in fx["check"]], rtol=0, atol=1e-12)
+    assert took < 5, f"rebuilding {len(bars)} bars took {took:.1f}s"

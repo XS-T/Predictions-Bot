@@ -13,6 +13,7 @@ from .brokers import get_broker
 from .db import (BuyLog, EquitySnapshot, Position, Prediction, Trade, get_setting, get_settings, log, now, session,
                  set_setting)
 from .features import EXIT_REASONS, build_features, round_trip_cost, simulate_trades
+from . import minutes, mtf
 from .learner import brain
 from .market_data import BENCH, HOUR, get_prices, load_candles, measured_half_spread, sync_candles, tf_seconds
 
@@ -94,13 +95,16 @@ class Engine:
             self.synced_hour = hour
             self.data_ready = self.check_data_ready(st, symbols)
 
-        # 1b) short candles for PCBP's view (throttled inside; the first run downloads its history)
-        if st.get("use_pcbp", True):
-            try:
-                advisors.sync_minutes(st["symbols"], int(st.get("pcbp_history_days", 90)))
-            except Exception as e:
-                log(f"Short-candle sync for PCBP failed: {e!r}", "warn")
 
+        # 1c) 1-minute candles for the multi-timeframe view: in the background, never blocking this tick (the first
+        #     run downloads all of Alpaca's history, resuming where it left off after a restart)
+        minutes.sync_in_background(symbols, st)
+        self.status["minutes"] = {s: {k: c.get(k) for k in ("pct", "done", "ok", "error")}
+                                  for s, c in minutes.status["coins"].items()}
+        if minutes.status["done"] and not get_setting("mtf_history_trained") and brain.model is not None \
+                and not brain.training:
+            set_setting("mtf_history_trained", True)
+            brain.last_train_ts = 0  # all minute history is in: retrain once so the model sees every candle size
         # 2) first model / periodic retrain — only once the history is actually there
         if self.data_ready and not brain.training and (
                 brain.model is None or now() - brain.last_train_ts > st["retrain_hours"] * 3600):
@@ -187,6 +191,7 @@ class Engine:
             if len(df) < 250:
                 continue
             f = build_features(df, None if sym == BENCH else btc)
+            f = mtf.attach(f.iloc[-60:], sym, tfs)  # multi-timeframe view at this candle
             f = advisors.attach(f.iloc[-60:], sym, tfs, st, live=True)  # CPTB's and PCBP's current opinions
             row = f.iloc[[-1]]
             bar_close = int(row["ts"].iloc[0]) + tfs
