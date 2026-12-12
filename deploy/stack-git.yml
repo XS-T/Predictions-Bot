@@ -6,6 +6,7 @@ services:
   migrate:
     build: ..                          # same image as the hub (built once, cached)
     image: predictions-bot:local
+    pull_policy: build                 # built from this repo on every deploy, never pulled ("Re-pull image" skips it)
     user: "0:0"                        # needs root to copy files with their original owners
     command: ["python", "-m", "app.migrate_volumes"]
     restart: "no"
@@ -93,6 +94,7 @@ services:
   hub:
     build: ..
     image: predictions-bot:local
+    pull_policy: build                 # built from this repo on every deploy, never pulled ("Re-pull image" skips it)
     container_name: predictions-bot
     restart: unless-stopped
     depends_on:

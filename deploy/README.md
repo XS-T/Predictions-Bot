@@ -18,6 +18,7 @@ One stack runs everything, and **one dashboard** controls it all:
 Files:
 - `deploy/stack.yml`: Portainer **Web editor**, all three from published images (recommended)
 - `deploy/stack-git.yml`: Portainer **Repository** stack; the hub is built from this repo
+  - With **Re-pull image** on, only CPTB's and PCBP's images are pulled; the hub is rebuilt from the repo on every deploy. (Before this fix, re-pull failed with "pull access denied for predictions-bot". If you'd rather never build on the server, use `deploy/stack.yml`, which pulls `ghcr.io/xs-t/predictions-bot`.)
 - `docker-compose.yml`: the same from the command line
 - `deploy/stack.env.example`: every variable, with explanations
 
