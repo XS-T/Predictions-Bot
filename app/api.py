@@ -41,6 +41,8 @@ async def security_headers(request: Request, call_next):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000"
     if request.url.path.startswith("/api/"):
         resp.headers.setdefault("Cache-Control", "no-store")
+    elif "/static/" in request.url.path:
+        resp.headers["Cache-Control"] = "no-cache"  # always revalidate: a deploy must never mix old and new files
     return resp
 
 
@@ -62,10 +64,22 @@ async def audit_changes(request: Request, call_next):
 
 
 # ---------------- pages ----------------
+def _asset_versions() -> dict[str, str]:
+    """A short content hash per static file, added to the page's links, so a browser never runs an old script
+    against a new page after a deploy."""
+    import hashlib
+    return {f.name: hashlib.sha256(f.read_bytes()).hexdigest()[:10] for f in STATIC.iterdir() if f.is_file()}
+
+
+ASSET_V = _asset_versions()
+
+
 def page(name: str) -> HTMLResponse:
     """A dashboard page with its links pointed at BASE_PATH (empty when served at the site root)."""
     b = config.BASE_PATH
     html = (STATIC / name).read_text(encoding="utf-8")
+    for fname, v in ASSET_V.items():
+        html = html.replace(f'/static/{fname}"', f'/static/{fname}?v={v}"')
     html = html.replace('href="/static/', f'href="{b}/static/').replace('src="/static/', f'src="{b}/static/')
     html = html.replace("<head>", f'<head>\n<meta name="base-path" content="{b}">', 1)
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})

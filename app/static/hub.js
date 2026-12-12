@@ -292,7 +292,11 @@ document.querySelectorAll('#pnav button').forEach(b => b.onclick = () => {
 async function refreshPcbp() {
   let s;
   try { s = await pApi('status'); $('pDown').hidden = true; }
-  catch (e) { $('pDown').hidden = false; $('pDown').textContent = `PCBP isn't answering: ${e.message}`; return; }
+  catch (e) {
+    $('pDown').hidden = false; $('pDown').textContent = `PCBP isn't answering: ${e.message}`;
+    $('pStrip').className = 'status-strip warn'; $('pStripText').textContent = `Not connected: ${e.message}`;
+    return;
+  }
   P = s;
   const kill = s.kill_switch || {}, ctl = s.control || {};
   $('pMode').textContent = String(s.mode).toUpperCase(); $('pMode').className = 'badge ' + (s.mode === 'live' ? 'live' : 'paper');
