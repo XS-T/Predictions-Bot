@@ -104,6 +104,41 @@ class PCBPModel:
         return out
 
 
+def diagnose(data_dir: str | Path) -> str:
+    """Why no PCBP model could be read, in plain words (for the dashboard)."""
+    root = Path(data_dir)
+    mdir = root / "models"
+    try:
+        if not root.exists():
+            return f"{root} doesn't exist: PCBP's data volume isn't mounted into the hub"
+        listing = sorted(os.listdir(root))
+    except PermissionError:
+        st = root.stat()
+        return f"no permission to open {root} (owned by uid {st.st_uid}, mode {oct(st.st_mode & 0o777)}; the hub runs as uid {os.getuid()})"
+    if not mdir.is_dir():
+        found = ", ".join(listing[:8]) or "nothing"
+        return (f"{mdir} doesn't exist; {root} holds: {found}. PCBP hasn't saved a model yet, or its data was "
+                f"copied into a subfolder")
+    try:
+        files = sorted(p for p in mdir.glob("model_*.json"))
+    except PermissionError:
+        st = mdir.stat()
+        return f"no permission to open {mdir} (owned by uid {st.st_uid}; the hub runs as uid {os.getuid()})"
+    if not files:
+        return f"{mdir} has no model_<coin>.json files yet (PCBP saves them once it has bars)"
+    problems = []
+    for p in files[:6]:
+        try:
+            PCBPModel(json.loads(p.read_text(encoding="utf-8")), str(p), os.path.getmtime(p))
+        except PermissionError:
+            st = p.stat()
+            problems.append(f"{p.name}: no permission (owned by uid {st.st_uid}, mode {oct(st.st_mode & 0o777)}; "
+                            f"the hub runs as uid {os.getuid()})")
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"{p.name}: can't be read as a PCBP model ({type(e).__name__}: {str(e)[:120]})")
+    return "; ".join(problems) or "unknown"
+
+
 def load_models(data_dir: str | Path) -> dict[str, PCBPModel]:
     """Every readable PCBP model under data_dir/models, keyed by coin. Broken files are skipped, not fatal."""
     out = {}

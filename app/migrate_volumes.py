@@ -89,6 +89,45 @@ def copy_owner(src: Path, dst: Path):
         os.chmod(dst, st.st_mode & 0o7777)
 
 
+def repair_owner(new: Path, uid: int, gid: int) -> int:
+    """Give everything in a bot's volume to the user that bot runs as, readable and writable by it. Old volumes can
+    come from containers that ran as another user; their files would then be unreadable to the bot (and to the hub,
+    which reads PCBP's models). Only changes what's wrong; returns how many paths it fixed."""
+    fixed = 0
+    for root, dirs, files in os.walk(new):
+        for name in [None, *dirs, *files]:
+            p = Path(root) if name is None else Path(root) / name
+            try:
+                st = os.lstat(p)
+                changed = False
+                if (st.st_uid, st.st_gid) != (uid, gid):
+                    os.lchown(p, uid, gid)
+                    changed = True
+                if not p.is_symlink():
+                    need = 0o700 if p.is_dir() else 0o600
+                    if st.st_mode & need != need:
+                        os.chmod(p, (st.st_mode | need) & 0o7777)
+                        changed = True
+                fixed += changed
+            except OSError:
+                continue
+    return fixed
+
+
+# a bot's data folder is recognised by these; an old volume may hold it one level down (e.g. data/models)
+MARKERS = {"hub": ("bot.db",), "cptb": ("bot.db",), "pcbp": ("models", "journal.jsonl")}
+
+
+def data_root(bot: str, old: Path) -> Path:
+    if any((old / m).exists() for m in MARKERS[bot]):
+        return old
+    for sub in ("data", "app/data"):
+        if any((old / sub / m).exists() for m in MARKERS[bot]):
+            log(f"{bot}: its data is in '{sub}/' inside the old volume; copying from there")
+            return old / sub
+    return old
+
+
 def recently_active(old: Path) -> list[str]:
     """Files the old bot changed in the last ACTIVE_WINDOW seconds (a sign it's still running)."""
     now, hits = time.time(), []
@@ -171,6 +210,9 @@ def migrate_one(bot: str, records: Path) -> bool:
         log(f"{bot}: cleared an unfinished earlier attempt")
     if entries(new):
         log(f"{bot}: its volume already has data, leaving it as it is")
+        n = repair_owner(new, uid, gid)
+        if n:
+            log(f"{bot}: gave {n} file(s)/folder(s) to uid {uid} so the bot can read and write them")
         if not record.exists():
             write_record(record, {"bot": bot, "result": "kept existing data", "at": time.time()})
         return True
@@ -190,7 +232,8 @@ def migrate_one(bot: str, records: Path) -> bool:
     log(f"{bot}: copying its existing data (the original is mounted read-only and isn't changed)...")
     t0 = time.time()
     try:
-        summary = copy_bot(old, new)
+        summary = copy_bot(data_root(bot, old), new)
+        summary["ownership_fixed"] = repair_owner(new, uid, gid)
     except Exception as e:
         log(f"{bot}: migration FAILED: {type(e).__name__}: {e}. Nothing was moved into place; "
             f"the original data is untouched. Fix the cause and redeploy.")

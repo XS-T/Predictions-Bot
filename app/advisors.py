@@ -214,7 +214,7 @@ def pcbp_models() -> dict[str, pc.PCBPModel]:
         status["pcbp"] = {"ok": bool(models), "read_at": now(), "path": str(config.PCBP_DATA_DIR),
                           "interval": config.PCBP_BAR_INTERVAL, "horizon_bars": config.PCBP_HORIZON_BARS,
                           "models": {s: m.info for s, m in models.items()},
-                          **({} if models else {"error": f"no readable PCBP models in {config.PCBP_DATA_DIR / 'models'}"})}
+                          **({} if models else {"error": "no readable PCBP models: " + pc.diagnose(config.PCBP_DATA_DIR)})}
         return models
     except Exception as e:
         status["pcbp"] = {"ok": False, "error": f"{type(e).__name__}: {e}", "read_at": now(),
