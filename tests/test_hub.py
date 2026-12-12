@@ -538,3 +538,28 @@ def test_master_overview_endpoint():
     g = next(x for x in d["gate"]["checks"] if x["name"] == "Graded predictions")
     assert "value" in g and "need" in g  # the overview draws progress bars from these
     assert set(d["opinions"]) == set(get_settings()["symbols"])
+
+
+def test_nan_from_a_bot_never_breaks_the_page(bots):
+    """A bot's JSON with NaN/Infinity (Python writes it, strict JSON readers reject it) is relayed with nulls, not a
+    bare 500 that leaves the page saying 'Not connected:' with no reason."""
+    c, _ = login()
+    orig = bots.__call__
+
+    def with_nan(req):
+        if req.url.host != "cptb" and req.url.path == "/api/learning":
+            return httpx.Response(200, content=b'{"models": {"BTC/USD": {"network_share": NaN, "threshold": Infinity}}}',
+                                  headers={"content-type": "application/json"})
+        return orig(req)
+    hub._client = httpx.Client(transport=httpx.MockTransport(with_nan))
+    r = c.get("/api/bot/pcbp/learning")
+    assert r.status_code == 200, r.text
+    assert r.json()["models"]["BTC/USD"] == {"network_share": None, "threshold": None}
+
+
+def test_unexpected_errors_answer_with_a_message(monkeypatch):
+    from app import api as api_mod
+    c, _ = login()
+    monkeypatch.setattr(api_mod.brain, "prediction_gate", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    r = TestClient(app, raise_server_exceptions=False).get("/api/master", cookies=c.cookies)
+    assert r.status_code == 500 and "RuntimeError: boom" in r.json()["detail"]

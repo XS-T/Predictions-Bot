@@ -21,10 +21,15 @@ async function api(path, body, {raw = false} = {}) {
   const opt = body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'dashboard'}, body: JSON.stringify(body)};
   const r = await fetch(BASE + path, opt);
   if (r.status === 401) { location.href = BASE + '/login'; throw new Error('logged out'); }
-  const j = await r.json().catch(() => ({}));
+  const txt = await r.text().catch(() => '');
+  let j = {}; try { j = txt ? JSON.parse(txt) : {}; } catch { j = {}; }
   if (ws && gen !== GEN) throw new Error('stale');
   if (r.status === 403 && j.detail === '2FA_SETUP_REQUIRED') { if (window.show2faGate) show2faGate(); throw new Error('Set up 2FA first'); }
-  if (!r.ok) { const e = new Error(j.detail || r.statusText); e.status = r.status; throw e; }
+  if (!r.ok) {
+    const why = typeof j.detail === 'string' ? j.detail : j.detail ? JSON.stringify(j.detail) : '';
+    const e = new Error(why || `HTTP ${r.status}${r.statusText ? ' ' + r.statusText : ''}${txt && !txt.startsWith('{') ? ': ' + txt.replace(/<[^>]+>/g, ' ').trim().slice(0, 160) : ''}`);
+    e.status = r.status; throw e;
+  }
   return j;
 }
 function toast(msg, err) { const t = $('toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : ''); clearTimeout(t._h); t._h = setTimeout(() => t.className = '', 3500); }

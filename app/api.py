@@ -28,6 +28,14 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-ancestors 'none'")
 
 
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception):
+    """An unexpected failure still answers with a message the dashboard can show (never a bare 500)."""
+    from fastapi.responses import JSONResponse
+    log(f"Error on {request.method} {request.url.path}: {type(exc).__name__}: {exc}", "error")
+    return JSONResponse({"detail": f"{type(exc).__name__}: {str(exc)[:300]}"}, status_code=500)
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     resp = await call_next(request)
