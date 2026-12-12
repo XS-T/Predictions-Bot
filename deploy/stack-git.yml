@@ -58,7 +58,7 @@ services:
     logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
 
   pcbp:
-    image: ${PCBP_IMAGE:-ghcr.io/xs-t/crypto-bot:latest}   # the same Crypto Bot code as CPTB
+    image: ${PCBP_IMAGE:-ghcr.io/xs-t/pcbp:latest}   # PCBP's own repo and image (same engine as CPTB)
     pull_policy: ${PULL_POLICY:-missing}
     restart: unless-stopped
     depends_on:
