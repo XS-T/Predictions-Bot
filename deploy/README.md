@@ -120,6 +120,10 @@ Match these to your Traefik:
 
 **Logs:** Portainer → Containers → `predictions-bot`, the stack's `cptb` and `pcbp` containers, and `migrate`. Every change is also on the dashboard's **Audit** page.
 
+**Memory:** each bot trains on every candle size and keeps all of Alpaca's 1-minute history, so CPTB and PCBP need about **2 GB** each and the hub **3 GB** (`CPTB_MEM_LIMIT`, `PCBP_MEM_LIMIT`, `HUB_MEM_LIMIT`). Older copies of `stack.env.example` set `PCBP_MEM_LIMIT=512m` for the 1-minute program; if your stack's variables still say that, change it to `2g`. A container over its limit is killed and restarted, which shows up as "isn't reachable" now and then. Each bot's Checks tab has a **Memory** check (limit, peak use, uptime), and the hub alerts when a bot restarts.
+
+**"PCBP/CPTB isn't reachable" now and then:** the hub retries a dropped connection or a restarting bot for about a second before showing an error. If it still shows, look at that bot's **Memory** check and container log (Portainer → Containers → the bot → **Logs**; a restart from running out of memory shows as `OOMKilled` under **Inspect**). "Didn't answer within …s" means it was too busy, usually while training.
+
 **Locked out?**
 - **Forgot the password:** Containers → `predictions-bot` → Console → `python -m app.reset_password NEW_PASSWORD` (resets the first admin).
 - **Lost the phone with the 2FA app:** another admin resets your 2FA on the Users page. If you're the only admin: Console → `python -m app.reset_password NEW_PASSWORD --reset-2fa`.

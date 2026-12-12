@@ -360,8 +360,8 @@ async def bot_api(bot: str, path: str, request: Request, user: User = Auth):
             raise HTTPException(400, "Body must be JSON")
         if not isinstance(body, dict):
             raise HTTPException(400, "Body must be a JSON object")
-        if bot == "cptb" and path.strip("/") == "mode" and body.get("mode") == "live":
-            from .api import confirm_identity  # the hub checks the person; CPTB trusts the hub's key
+        if bot in hub.CPTB_LIKE and path.strip("/") == "mode" and body.get("mode") == "live":
+            from .api import confirm_identity  # the hub checks the person; the bot trusts the hub's key
             await run_in_threadpool(confirm_identity, user, str(body.pop("password", "")), str(body.pop("code", "")))
     params = dict(request.query_params)
     try:

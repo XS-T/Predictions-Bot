@@ -395,14 +395,16 @@ def test_connector_blocks_logins_and_unknown_paths(bots):
     assert c.get("/api/bot/cptb/status").status_code == 200
 
 
-def test_cptb_live_needs_the_hub_users_password_and_code(bots):
+@pytest.mark.parametrize("bot", ["cptb", "pcbp"])
+def test_going_live_needs_the_hub_users_password_and_code(bots, bot):
     c, secret = login()
-    r = c.post("/api/bot/cptb/mode", json={"mode": "live", "confirm": "GO LIVE", "password": "wrong-one!", "code": "1"}, headers=H)
+    r = c.post(f"/api/bot/{bot}/mode", json={"mode": "live", "confirm": "GO LIVE", "password": "wrong-one!", "code": "1"}, headers=H)
     assert r.status_code == 400
-    r = c.post("/api/bot/cptb/mode", json={"mode": "live", "confirm": "GO LIVE", "password": PW,
-                                          "code": _code(secret, 1)}, headers=H)
+    assert not [p for h, _m, p, _hd, _b in bots.calls if h == bot and p == "/api/mode"], "never forwarded without them"
+    r = c.post(f"/api/bot/{bot}/mode", json={"mode": "live", "confirm": "GO LIVE", "password": PW,
+                                            "code": _code(secret, 1)}, headers=H)
     assert r.status_code == 200, r.text
-    sent_body = [b for _h, m, p, _hd, b in bots.calls if p == "/api/mode"][-1]
+    sent_body = [b for h, m, p, _hd, b in bots.calls if h == bot and p == "/api/mode"][-1]
     assert "password" not in sent_body and "code" not in sent_body, "the hub user's password never leaves the hub"
 
 
@@ -410,7 +412,7 @@ def test_bot_down_and_wrong_key_are_clear(bots, monkeypatch):
     c, _ = login()
     bots.cptb_down = True
     r = c.get("/api/bot/cptb/status")
-    assert r.status_code == 502 and "reachable" in r.json()["detail"]
+    assert r.status_code == 503 and "reachable" in r.json()["detail"]
     ov = c.get("/api/hub/overview").json()
     assert ov["bots"]["cptb"]["up"] is False and ov["bots"]["pcbp"]["up"] is True, "one bot down never hides the others"
     bots.cptb_down = False
@@ -471,6 +473,10 @@ def _seed_db(path, rows=50):
 def test_backup_round_trip_and_restore(tmp_path):
     cdir, pdir = config.CPTB_DATA_DIR, config.PCBP_DATA_DIR
     con = _seed_db(cdir / "bot.db", 120)
+    con.execute("create table if not exists minute_candles (id integer primary key, symbol text, ts integer, close real)")
+    con.execute("delete from minute_candles")
+    con.executemany("insert into minute_candles (symbol, ts, close) values ('BTC/USD', ?, 1.0)", [(i,) for i in range(5000)])
+    con.commit()
     (pdir / "models").mkdir(exist_ok=True)
     (pdir / "models" / "model_BTCUSD.json").write_text('{"w": [1, 2, 3]}')
     m = backups.run_backup("test")
@@ -489,8 +495,12 @@ def test_backup_round_trip_and_restore(tmp_path):
     (target / "bot.db").write_text("current contents")
     out = backups.restore(m["name"], "cptb", target)
     assert out["previous_contents"] and (target / out["previous_contents"].split("/")[-1] / "bot.db").exists()
-    rows = sqlite3.connect(target / "bot.db").execute("select count(*) from t").fetchone()[0]
+    rc = sqlite3.connect(target / "bot.db")
+    rows = rc.execute("select count(*) from t").fetchone()[0]
     assert rows == 120, "restored exactly the backed-up data"
+    assert rc.execute("select count(*) from minute_candles").fetchone()[0] == 0, "1-minute candles are re-downloaded, not backed up"
+    assert m["bots"]["cptb"]["databases"]["bot.db"]["left_out"] == {"minute_candles": 5000}
+    assert not [p for p in (backups.BACKUP_DIR / m["name"]).iterdir() if p.is_dir()], "no temporary copies left behind"
 
 
 def test_backup_api_admin_only_and_download(tmp_path):
@@ -578,3 +588,45 @@ def test_unexpected_errors_answer_with_a_message(monkeypatch):
     monkeypatch.setattr(api_mod.brain, "prediction_gate", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     r = TestClient(app, raise_server_exceptions=False).get("/api/master", cookies=c.cookies)
     assert r.status_code == 500 and "RuntimeError: boom" in r.json()["detail"]
+
+
+def test_a_dropped_connection_is_retried_not_shown_as_an_error(bots, monkeypatch):
+    """The intermittent 502: a pooled connection the bot had just closed. Reads are retried; the page never sees it."""
+    monkeypatch.setattr(hub.time, "sleep", lambda _s: None)
+    c, _ = login()
+    orig, drops = bots.__call__, {"n": 0}
+
+    def flaky(req):
+        if req.url.host == "pcbp" and req.url.path == "/api/status" and drops["n"] < 2:
+            drops["n"] += 1
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.", request=req)
+        return orig(req)
+    hub._client = httpx.Client(transport=httpx.MockTransport(flaky))
+    r = c.get("/api/bot/pcbp/status")
+    assert r.status_code == 200 and drops["n"] == 2
+    posts = {"n": 0}
+
+    def drop_posts(req):
+        if req.url.host == "pcbp" and req.method == "POST":
+            posts["n"] += 1
+            raise httpx.RemoteProtocolError("Server disconnected", request=req)
+        return orig(req)
+    hub._client = httpx.Client(transport=httpx.MockTransport(drop_posts))
+    r = c.post("/api/bot/pcbp/trading", json={"enabled": False}, headers=H)
+    assert r.status_code == 503 and posts["n"] == 1, "a change that may have reached the bot is never sent twice"
+
+
+def test_restarts_are_alerted_with_the_memory_hint(bots, sent):
+    m = hub.Monitor()
+    bots.pcbp["runtime"] = {"started_at": 1000, "mem_limit_mb": 512.0}
+    m.check_bots()
+    assert not [x for x in sent if x[1] == "pcbp" and "restarted" in x[3]]
+    bots.pcbp["runtime"] = {"started_at": 2000, "mem_limit_mb": 512.0}
+    m.check_bots()
+    hit = [x for x in sent if x[1] == "pcbp" and "restarted" in x[3]]
+    assert hit and hit[0][0] == "warn"
+    bots.pcbp["runtime"] = {"started_at": 3000, "mem_limit_mb": 512.0}
+    m.check_bots()
+    bots.pcbp["runtime"] = {"started_at": 4000, "mem_limit_mb": 512.0}
+    m.check_bots()
+    assert [x for x in sent if x[1] == "pcbp" and "3 times" in x[3] and x[0] == "error"]
