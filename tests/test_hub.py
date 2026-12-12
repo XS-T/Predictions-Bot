@@ -517,3 +517,24 @@ def test_pages_send_security_headers():
     assert r.headers["x-frame-options"] == "DENY"
     assert c.get("/cptb/").status_code == 404, "the old pass-through dashboards are gone"
     assert c.get("/api/bots").status_code in (401, 404)
+
+
+def test_pcbp_dashboard_paths_are_forwarded_and_others_are_not():
+    for p in ("status", "trades", "predictions", "learning", "settings", "checks", "equity", "journal", "validate"):
+        assert hub.forward_allowed("pcbp", "GET", p), p
+    assert hub.forward_allowed("pcbp", "POST", "settings")
+    assert not hub.forward_allowed("pcbp", "POST", "learning")
+    assert not hub.forward_allowed("pcbp", "GET", "secrets")
+
+
+def test_master_overview_endpoint():
+    c, _ = login()
+    r = c.get("/api/master")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert {"model", "gate", "graduation", "versions", "daily", "opinions"} <= set(d)
+    names = [x["name"] for x in d["gate"]["checks"]]
+    assert "Graded predictions" in names
+    g = next(x for x in d["gate"]["checks"] if x["name"] == "Graded predictions")
+    assert "value" in g and "need" in g  # the overview draws progress bars from these
+    assert set(d["opinions"]) == set(get_settings()["symbols"])

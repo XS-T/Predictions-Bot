@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from . import advisors, config
 from .auth import (COOKIE, check_pw, current_user, hash_pw, make_token, rate_limited, record_fail, role_of)
 from .brokers import AlpacaBroker, alpaca_selftest, get_broker
-from .db import (DEFAULT_SETTINGS, PRIVATE_PREFIXES, Event, ModelVersion, Prediction, Trade, User,
+from .db import (DEFAULT_SETTINGS, AdvisorSignal, PRIVATE_PREFIXES, Event, ModelVersion, Prediction, Trade, User,
                  get_setting, get_settings, log, now, session, set_setting)
 from .engine import engine
 from .learner import brain
@@ -227,7 +227,8 @@ def status(user: User = Auth):
         "settings": st,
         "account": acct,
         "positions": positions,
-        "model": {"version": brain.version, "training": brain.training, "last_train_ts": brain.last_train_ts,
+        "model": {"version": brain.version, "training": brain.training,
+                  "last_train_ts": brain.last_train_ts or (mv.created_at if mv else None),
                   "calibrated": brain.calibrator is not None, "edge_ok": brain.edge_ok,
                   "meta_active": brain.meta is not None,
                   "meta": {k: v for k, v in brain.status.items() if not k.startswith("_")},
@@ -700,6 +701,64 @@ def advisors_status(user: User = Auth):
     except Exception as e:  # noqa: BLE001
         rep["results"] = {"error": str(e)[:200]}
     return rep
+
+
+@app.get("/api/master")
+def master_summary(days: int = 60, user: User = Auth):
+    """The master model at a glance (Overview tab): model, predictions gate, graduation, exam per training run,
+    daily honesty of its confidence, and what all three bots say right now."""
+    from . import teachers
+    st = get_settings()
+    days = max(7, min(days, 365))
+    with session() as s:
+        hist = s.scalars(select(ModelVersion).order_by(ModelVersion.id)).all()
+        mv = s.get(ModelVersion, brain.version) if brain.version else None
+        since = now() - days * 86400
+        rows = s.execute(select(Prediction.ts, Prediction.prob, Prediction.outcome, Prediction.net_return)
+                         .where(Prediction.resolved.is_(True), Prediction.outcome.is_not(None),
+                                Prediction.ts >= since, Prediction.excluded.is_not(True))).all()
+        latest = {}
+        for sym in st["symbols"]:
+            a = s.scalars(select(AdvisorSignal).where(AdvisorSignal.symbol == sym)
+                          .order_by(AdvisorSignal.ts.desc()).limit(1)).first()
+            latest[sym] = {"ts": a.ts, **(a.values or {})} if a else None
+    versions = []
+    for m in hist[-60:]:
+        met = m.metrics or {}
+        ex = met.get("teacher_exam") or {}
+        t = ex.get("teachers") or {}
+        versions.append({"version": m.id, "created_at": m.created_at, "status": m.status,
+                         "auc": (met.get("holdout") or {}).get("auc"),
+                         "master_alone": ex.get("master_alone"), "master_with_teachers": ex.get("master_with_teachers"),
+                         "cptb": (t.get("cptb") or {}).get("teacher"), "pcbp": (t.get("pcbp") or {}).get("teacher")})
+    exams = [{"version": v["version"], **((m.metrics or {}).get("teacher_exam") or {})}
+             for v, m in zip(versions, hist[-60:]) if (m.metrics or {}).get("teacher_exam")][::-1]
+    thr = float(st["entry_threshold"])
+    daily = {}
+    for ts, p, y, net in rows:
+        d = daily.setdefault(int(ts // 86400) * 86400, {"n": 0, "p": 0.0, "y": 0, "sig": 0, "sig_hit": 0, "net": 0.0})
+        d["n"] += 1
+        d["p"] += p or 0.0
+        d["y"] += int(y or 0)
+        d["net"] += net or 0.0
+        if p is not None and p >= thr:
+            d["sig"] += 1
+            d["sig_hit"] += int(y or 0)
+    met = (mv.metrics or {}) if mv else {}
+    live = engine.status.get("latest") or {}
+    return {
+        "model": {"version": brain.version, "training": brain.training,
+                  "last_train_ts": brain.last_train_ts or (mv.created_at if mv else None), "edge_ok": brain.edge_ok, "auc": (met.get("holdout") or {}).get("auc"),
+                  "model_type": st.get("model_type"), "blend_weight": met.get("blend_w_nn"), "components_auc": met.get("components_auc"),
+                  "samples_by_source": met.get("samples_by_source"), "candle_samples": met.get("candle_samples")},
+        "gate": brain.prediction_gate(st), "graduation": teachers.graduation(exams), "latest_exam": exams[0] if exams else None,
+        "versions": versions, "threshold": thr,
+        "daily": [{"ts": k, "n": v["n"], "stated": v["p"] / v["n"], "actual": v["y"] / v["n"],
+                   "signals": v["sig"], "signal_hit_rate": (v["sig_hit"] / v["sig"]) if v["sig"] else None,
+                   "avg_net": v["net"] / v["n"]} for k, v in sorted(daily.items())],
+        "opinions": {sym: {"master": (live.get(sym) or {}).get("prob"), "abstain": (live.get(sym) or {}).get("abstain"),
+                           "teachers": latest.get(sym)} for sym in st["symbols"]},
+    }
 
 
 @app.post("/api/trading")

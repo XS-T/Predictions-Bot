@@ -145,9 +145,11 @@ class Brain:
         else:
             honest, conf_detail = False, "needs 30+ graded predictions"
         checks = [
-            {"name": "Graded predictions", "ok": graded >= need_n, "detail": f"{graded:,} of {need_n:,}"},
+            {"name": "Graded predictions", "ok": graded >= need_n, "detail": f"{graded:,} of {need_n:,}",
+             "value": graded, "need": need_n},
             {"name": "Skill on unseen data", "ok": auc is not None and auc >= need_auc,
-             "detail": f"AUC {auc:.3f} (needs {need_auc:.2f})" if auc is not None else "no model yet"},
+             "detail": f"AUC {auc:.3f} (needs {need_auc:.2f})" if auc is not None else "no model yet",
+             "value": auc, "need": need_auc, "floor": 0.5},
             {"name": "Honest confidence", "ok": honest, "detail": conf_detail},
         ]
         on = bool(st.get("trade_learning_gate", True))

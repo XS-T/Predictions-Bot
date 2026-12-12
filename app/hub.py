@@ -28,8 +28,8 @@ from .db import Event, Trade, get_setting, get_settings, log, session, set_setti
 LABELS = {"hub": "Predictions Bot", "cptb": "CPTB", "pcbp": "PCBP"}
 # CPTB endpoints the hub must not forward: logins and passwords belong to the hub alone
 CPTB_BLOCKED = {"login", "logout", "password"}
-PCBP_ALLOWED_GET = {"status", "journal", "validate"}
-PCBP_ALLOWED_POST = {"control/pause", "control/kill", "control/close", "control/overrides"}
+PCBP_ALLOWED_GET = {"status", "journal", "validate", "trades", "predictions", "learning", "settings", "checks", "equity"}
+PCBP_ALLOWED_POST = {"control/pause", "control/kill", "control/close", "control/overrides", "settings"}
 
 
 def bots() -> dict[str, dict]:
