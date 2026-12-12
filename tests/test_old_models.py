@@ -26,3 +26,23 @@ def test_without_a_record_the_fallback_is_used():
         pass
     now = pd.DataFrame(np.zeros((2, len(FEATURES) + 1)), columns=[*FEATURES, "y"])
     assert list(model_X(Bare(), now, FEATURES).columns) == list(FEATURES)
+
+
+def test_a_model_trained_on_inputs_that_no_longer_exist_still_predicts():
+    """The master's champion was trained with PCBP's 1-minute inputs (pcbp_last, pcbp_mean60, ...); after PCBP
+    moved to the Crypto Bot engine those columns no longer exist. Prediction must not crash the engine."""
+    import numpy as np
+    import pandas as pd
+    from app.models import GBM, Ensemble, NeuralNet
+    rng = np.random.default_rng(0)
+    n = 600
+    X = pd.DataFrame({"a": rng.normal(size=n), "b": rng.normal(size=n), "pcbp_mean60": rng.normal(size=n)})
+    y = (X["a"] + 0.5 * X["pcbp_mean60"] > 0).astype(int)
+    nn = NeuralNet(hidden=(8,)).fit(X, y, max_epochs=5, patience=5)
+    gbm = GBM().fit(X, y)
+    ens = Ensemble(nn, gbm, 0.5)
+    now = X.drop(columns=["pcbp_mean60"]).assign(pcbp_p=0.6)   # the old input is gone, a new one exists
+    for m in (nn, gbm, ens):
+        p = m.predict_proba(now.iloc[:5])[:, 1]
+        assert np.isfinite(p).all() and ((p >= 0) & (p <= 1)).all()
+    assert np.allclose(ens.predict_proba(X.iloc[:5]), Ensemble(nn, gbm, 0.5).predict_proba(X.iloc[:5])), "unchanged when all inputs exist"
