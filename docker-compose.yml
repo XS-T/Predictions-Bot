@@ -9,6 +9,8 @@ services:
     user: "0:0"                        # needs root to copy files with their original owners
     command: ["python", "-m", "app.migrate_volumes"]
     restart: "no"
+    healthcheck:
+      disable: true                    # one-shot job: the image's web health check doesn't apply
     network_mode: none
     environment:
       OLD_HUB_VOLUME: ${OLD_HUB_VOLUME:-}
