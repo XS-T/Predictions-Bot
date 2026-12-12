@@ -60,20 +60,51 @@ def login(name="admin", role="admin"):
 
 
 # ------------------------------------------------------------------ fake CPTB / PCBP
+def _bot_state(equity, symbols, model_version):
+    return {"settings": {"mode": "paper", "trading_enabled": True, "kill_switch": False, "symbols": symbols,
+                         "timeframe": "4h", "horizon_hours": 24},
+            "account": {"equity": equity, "last_equity": equity - 10}, "positions": [],
+            "model": {"version": model_version, "metrics": {"holdout": {"auc": 0.58}}}, "engine": {"phase": "waiting"}}
+
+
 class FakeBots:
-    """Answers the hub's internal calls like CPTB and PCBP do, and records what the hub sent."""
+    """Answers the hub's internal calls like CPTB and PCBP do (both run the Crypto Bot code), and records what the
+    hub sent."""
 
     def __init__(self):
         self.calls = []
-        self.cptb_down = False
-        self.cptb = {"settings": {"mode": "paper", "trading_enabled": True, "kill_switch": False, "symbols": ["BTC/USD"],
-                                  "timeframe": "4h", "horizon_hours": 24},
-                     "account": {"equity": 1000.0, "last_equity": 990.0}, "positions": [],
-                     "model": {"version": 3, "metrics": {"holdout": {"auc": 0.58}}}, "engine": {"phase": "waiting"}}
-        self.trades = []
-        self.pcbp_paused = False
-        self.pcbp_kill = False
-        self.journal = []
+        self.down = {"cptb": False, "pcbp": False}
+        self.state = {"cptb": _bot_state(1000.0, ["BTC/USD"], 3),
+                      "pcbp": _bot_state(5000.0, ["BTC/USD", "ETH/USD"], 54)}
+        self.trades_of = {"cptb": [], "pcbp": []}
+        self.validate_of = {"cptb": [{"name": "Engine running", "ok": True, "level": "ok", "detail": ""},
+                                     {"name": "Model trained", "ok": False, "level": "fail", "detail": "no model"}],
+                            "pcbp": [{"name": "Engine running", "ok": True, "level": "ok", "detail": ""}]}
+
+    # old names the tests below still use for CPTB
+    @property
+    def cptb(self):
+        return self.state["cptb"]
+
+    @property
+    def pcbp(self):
+        return self.state["pcbp"]
+
+    @property
+    def trades(self):
+        return self.trades_of["cptb"]
+
+    @trades.setter
+    def trades(self, v):
+        self.trades_of["cptb"] = v
+
+    @property
+    def cptb_down(self):
+        return self.down["cptb"]
+
+    @cptb_down.setter
+    def cptb_down(self, v):
+        self.down["cptb"] = v
 
     def __call__(self, req: httpx.Request):
         host, path = req.url.host, req.url.path
@@ -81,50 +112,29 @@ class FakeBots:
         self.calls.append((host, req.method, path, dict(req.headers), body))
         want = "c" * 32 if host == "cptb" else "p" * 32
         if path == "/healthz":
-            return httpx.Response(503 if (host == "cptb" and self.cptb_down) else 200, json={"ok": True})
-        if host == "cptb" and self.cptb_down:
+            return httpx.Response(503 if self.down.get(host) else 200, json={"ok": True})
+        if self.down.get(host):
             raise httpx.ConnectError("down", request=req)
         if req.headers.get("x-internal-token") != want:
             return httpx.Response(401, json={"detail": "bad token"})
-        if host == "cptb":
-            if path == "/api/status":
-                return httpx.Response(200, json=self.cptb)
-            if path == "/api/trades":
-                return httpx.Response(200, json=self.trades)
-            if path == "/api/events":
-                return httpx.Response(200, json=[])
-            if path == "/api/validate":
-                return httpx.Response(200, json={"checks": [{"name": "Engine running", "ok": True, "level": "ok", "detail": ""},
-                                                            {"name": "Model trained", "ok": False, "level": "fail", "detail": "no model"}]})
-            if path == "/api/trading":
-                self.cptb["settings"]["trading_enabled"] = body["enabled"]
-                return httpx.Response(200, json={"ok": True})
-            if path == "/api/kill":
-                self.cptb["settings"]["kill_switch"] = body["on"]
-                return httpx.Response(200, json={"ok": True})
-            if path == "/api/mode":
-                return httpx.Response(200, json={"ok": True, "got": body})
-            return httpx.Response(404, json={"detail": "Not Found"})
+        st = self.state[host]
         if path == "/api/status":
-            return httpx.Response(200, json={"mode": "paper", "symbols": ["BTC/USD", "ETH/USD"], "bar_interval": "1Min",
-                                             "horizon_bars": 5, "offline": False, "version": "1.0",
-                                             "control": {"paused": self.pcbp_paused}, "kill_switch": {"on": self.pcbp_kill},
-                                             "account": {"equity": 5000.0, "positions": {"BTC/USD": 0.01}},
-                                             "models": {"BTC/USD": {"n_updates": 900, "rolling_accuracy": 0.53, "outcomes": 800}},
-                                             "loop": {"last_iteration_at": time.time(), "errors": []}})
-        if path == "/api/journal":
-            return httpx.Response(200, json=self.journal)
+            return httpx.Response(200, json=st)
+        if path == "/api/trades":
+            return httpx.Response(200, json=self.trades_of[host])
+        if path == "/api/events":
+            return httpx.Response(200, json=[])
         if path == "/api/validate":
-            return httpx.Response(200, json={"ok": True, "checks": [{"name": "Bot loop running", "ok": True, "detail": "5s"}]})
-        if path == "/api/control/pause":
-            self.pcbp_paused = body["paused"]
-            return httpx.Response(200, json={"paused": self.pcbp_paused})
-        if path == "/api/control/kill":
-            self.pcbp_kill = body["on"]
-            return httpx.Response(200, json={"on": self.pcbp_kill})
-        if path == "/api/control/close":
-            return httpx.Response(200, json={"results": []})
-        return httpx.Response(404, json={"error": "not found"})
+            return httpx.Response(200, json={"checks": self.validate_of[host]})
+        if path == "/api/trading":
+            st["settings"]["trading_enabled"] = body["enabled"]
+            return httpx.Response(200, json={"ok": True})
+        if path == "/api/kill":
+            st["settings"]["kill_switch"] = body["on"]
+            return httpx.Response(200, json={"ok": True})
+        if path == "/api/mode":
+            return httpx.Response(200, json={"ok": True, "got": body})
+        return httpx.Response(404, json={"detail": "Not Found"})
 
 
 @pytest.fixture
@@ -360,17 +370,17 @@ def test_overview_and_controls_reach_every_bot(bots, sent):
     ov = c.get("/api/hub/overview").json()
     assert ov["bots"]["cptb"]["up"] and ov["bots"]["cptb"]["equity"] == 1000.0
     assert ov["bots"]["cptb"]["day_pnl"] == pytest.approx(10.0)
-    assert ov["bots"]["pcbp"]["up"] and ov["bots"]["pcbp"]["positions"] == 1
+    assert ov["bots"]["pcbp"]["up"] and ov["bots"]["pcbp"]["equity"] == 5000.0 and ov["bots"]["pcbp"]["model"]["version"] == 54
     assert ov["bots"]["hub"]["up"]
     r = c.post("/api/hub/pause_all", json={"pause": True}, headers=H).json()["results"]
     assert r == {"hub": "ok", "cptb": "ok", "pcbp": "ok"}
-    assert bots.cptb["settings"]["trading_enabled"] is False and bots.pcbp_paused is True
+    assert bots.cptb["settings"]["trading_enabled"] is False and bots.pcbp["settings"]["trading_enabled"] is False
     assert get_settings()["trading_enabled"] is False
     acting = [h.get("x-acting-user") for _h, m, _p, h, _b in bots.calls if m == "POST"]
     assert acting and all(a == "admin" for a in acting), "each bot is told which hub user acted"
     r = c.post("/api/hub/kill_all", json={"close": True}, headers=H).json()["results"]
-    assert r["cptb"] == "ok" and r["pcbp"] == "ok" and bots.pcbp_kill and bots.cptb["settings"]["kill_switch"]
-    assert any(p == "/api/control/close" for _h, _m, p, _hd, _b in bots.calls)
+    assert r["cptb"] == "ok" and r["pcbp"] == "ok" and bots.pcbp["settings"]["kill_switch"] and bots.cptb["settings"]["kill_switch"]
+    assert {h for h, _m, p, _hd, b in bots.calls if p == "/api/kill" and b and b.get("close_all")} == {"cptb", "pcbp"}
     set_setting("kill_switch", False)
 
 
@@ -380,6 +390,7 @@ def test_connector_blocks_logins_and_unknown_paths(bots):
     assert c.post("/api/bot/cptb/login", json={}, headers=H).status_code == 404
     assert c.get("/api/bot/pcbp/../secret").status_code == 404
     assert c.post("/api/bot/pcbp/control/unknown", json={}, headers=H).status_code == 404
+    assert c.post("/api/bot/pcbp/login", json={}, headers=H).status_code == 404, "PCBP has the same blocked paths as CPTB"
     assert c.get("/api/bot/nope/status").status_code == 404
     assert c.get("/api/bot/cptb/status").status_code == 200
 
@@ -426,14 +437,17 @@ def test_monitor_alerts_on_changes_trades_and_outages(bots, sent):
                     "pnl_pct": 0.016, "mode": "paper", "reason": "take profit"}]
     bots.cptb["positions"] = [{"id": 4, "managed": True, "symbol": "ETH/USD", "qty": 0.1, "bot_qty": 0.1,
                                "avg_entry_price": 3000, "cost_basis": 300, "prob": 0.64}]
-    bots.journal = [{"ts": time.time() + 5, "type": "trade", "symbol": "BTC/USD", "side": "buy", "qty": 0.001,
-                     "price": 60000, "predicted_return": 0.002, "mode": "paper"}]
+    bots.trades_of["pcbp"] = [{"id": 2, "symbol": "ETH/USD", "qty": 0.2, "entry_price": 3000, "exit_price": 2950, "pnl": -11.0,
+                               "pnl_pct": -0.018, "mode": "paper", "reason": "stop"}]
+    bots.pcbp["positions"] = [{"id": 9, "managed": True, "symbol": "BTC/USD", "qty": 0.001, "bot_qty": 0.001,
+                               "avg_entry_price": 60000, "cost_basis": 60, "prob": 0.7}]
     m.check_bots()
     kinds = [(b, k, t) for _l, b, k, t in sent]
     assert ("cptb", "kill_switch", "CPTB: kill switch ON") in kinds
     assert any(b == "cptb" and t.startswith("CPTB SELL BTC") for b, _k, t in kinds)
     assert any(b == "cptb" and t.startswith("CPTB BUY ETH") for b, _k, t in kinds)
     assert any(b == "pcbp" and t.startswith("PCBP BUY BTC") for b, _k, t in kinds)
+    assert any(b == "pcbp" and t.startswith("PCBP SELL ETH") for b, _k, t in kinds), "PCBP's trades alert exactly like CPTB's"
     bots.cptb_down = True
     m.check_bots()
     assert not any(t == "CPTB is down" for _l, _b, _k, t in sent), "one missed poll isn't an outage"
@@ -519,12 +533,13 @@ def test_pages_send_security_headers():
     assert c.get("/api/bots").status_code in (401, 404)
 
 
-def test_pcbp_dashboard_paths_are_forwarded_and_others_are_not():
-    for p in ("status", "trades", "predictions", "learning", "settings", "checks", "equity", "journal", "validate"):
-        assert hub.forward_allowed("pcbp", "GET", p), p
-    assert hub.forward_allowed("pcbp", "POST", "settings")
-    assert not hub.forward_allowed("pcbp", "POST", "learning")
-    assert not hub.forward_allowed("pcbp", "GET", "secrets")
+def test_pcbp_gets_exactly_cptbs_dashboard_paths():
+    for p in ("status", "trades", "predictions", "learning", "settings", "events", "models", "validate", "equity"):
+        assert hub.forward_allowed("pcbp", "GET", p) == hub.forward_allowed("cptb", "GET", p), p
+    for p in ("settings", "trading", "kill", "mode", "retrain"):
+        assert hub.forward_allowed("pcbp", "POST", p) == hub.forward_allowed("cptb", "POST", p), p
+    for p in ("login", "logout", "password"):
+        assert not hub.forward_allowed("pcbp", "POST", p)
 
 
 def test_master_overview_endpoint():
@@ -547,7 +562,7 @@ def test_nan_from_a_bot_never_breaks_the_page(bots):
     orig = bots.__call__
 
     def with_nan(req):
-        if req.url.host != "cptb" and req.url.path == "/api/learning":
+        if req.url.host == "pcbp" and req.url.path == "/api/learning":
             return httpx.Response(200, content=b'{"models": {"BTC/USD": {"network_share": NaN, "threshold": Infinity}}}',
                                   headers={"content-type": "application/json"})
         return orig(req)

@@ -11,13 +11,13 @@ const dur = (s) => s < 90 ? Math.round(s) + 's' : s < 5400 ? Math.round(s / 60) 
 const dt = (ts) => ts ? new Date(ts * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
 
 // The bot workspace (Overview…Logs tabs) is shared by the Predictions Bot and CPTB: same code, same API.
-// WS = 'hub' calls this server's /api/x; WS = 'cptb' goes through the hub's connector /api/bot/cptb/x.
+// WS = 'hub' calls this server's /api/x; WS = 'cptb' or 'pcbp' goes through the hub's connector /api/bot/<bot>/x.
 let WS = 'hub', GEN = 0;  // GEN changes on every workspace switch: late answers for the old bot are dropped
 const GLOBAL_API = ['/api/me', '/api/alerts', '/api/hub/', '/api/users', '/api/audit', '/api/backups', '/api/logout',
   '/api/password', '/api/bot/'];
 async function api(path, body, {raw = false} = {}) {
   const ws = !raw && !GLOBAL_API.some(g => path.startsWith(g)), gen = GEN;
-  if (ws && WS === 'cptb') path = '/api/bot/cptb/' + path.slice(5);
+  if (ws && WS !== 'hub') path = '/api/bot/' + WS + '/' + path.slice(5);
   const opt = body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'dashboard'}, body: JSON.stringify(body)};
   const r = await fetch(BASE + path, opt);
   if (r.status === 401) { location.href = BASE + '/login'; throw new Error('logged out'); }
@@ -117,10 +117,9 @@ const FIELDS = [
   ['model_type', 'Model', ['ensemble', 'neural', 'gbm'], 'ensemble = neural network + gradient-boosted trees, blend learned from data'],
   ['timeframe', 'Timeframe', ['1h', '4h'], 'Candle size the model trades on'],
   ['advisor_mode', 'Learn from CPTB & PCBP', ['auto', 'always', 'off'], 'auto = use their opinions only while they help on unseen data (re-tested every training run)'],
-  ['learn_from_teacher_trades', 'Learn from CPTB\'s real trades', 'bool', 'Its closed trades on its own Alpaca account become training examples'],
+  ['learn_from_teacher_trades', 'Learn from the teachers\' real trades', 'bool', 'CPTB\'s and PCBP\'s closed trades on their own Alpaca accounts become training examples'],
   ['use_cptb', 'Read CPTB', 'bool', 'Its predictions, track record and current model (read-only)'],
-  ['use_pcbp', 'Read PCBP', 'bool', 'Its models, run on short candles from Alpaca (read-only)'],
-  ['pcbp_history_days', 'Short-candle history for PCBP (days)', 'number', 'How far back PCBP\'s view is rebuilt (2–365)'],
+  ['use_pcbp', 'Read PCBP', 'bool', 'Its predictions and models (read-only)'],
   ['advisor_lookback', 'Track record window (predictions)', 'number', 'Graded predictions used to judge how each bot is doing lately'],
   ['horizon_hours', 'Prediction horizon', 'horizon', 'How far ahead it predicts — also the longest it holds a trade. See the horizon check below'],
   ['entry_threshold', 'Entry confidence', 'number', 'Min calibrated probability to buy'],
@@ -334,12 +333,12 @@ function renderMaster(a) {
     ['hub', 'cptb', 'pcbp'].map(k => { const r = R[k] || {};
       return `<tr><td>${nm[k]}</td><td class="num">${r.n ?? 0}</td><td class="num">${r.n ? pct(r.win_rate) : '—'}</td>
         <td class="num ${cls(r.avg_net)}">${r.n ? pct(r.avg_net, 2) : '—'}</td><td class="num ${cls(r.total_pnl)}">${r.n ? usd(r.total_pnl) : '—'}</td>
-        <td class="num">${r.n ? r.avg_hold_h + 'h' : '—'}</td></tr>`; }).join('') +
-    '<tr><td colspan="6" class="muted small" style="border:0">PCBP\'s journal has no fees, so its results use this bot\'s Alpaca fee + spread estimate.</td></tr>';
+        <td class="num">${r.n ? r.avg_hold_h + 'h' : '—'}</td></tr>`; }).join('');
   const tt = a.teacher_trades || {}, sb = a.samples_by_source || {};
   const n = (k) => (sb[k] || 0).toLocaleString();
-  $('sampleNote').textContent = tt.waiting_for_predictions ? "CPTB's real trades start teaching once this bot's own predictions have proven good (Learning tab → Trade data in learning). Until then it learns from price history, its graded predictions and the teachers' opinions." : a.samples_by_source ? `Current model learned from ${n('candle')} candles, ${(+(sb.trade_paper || 0) + +(sb.trade_live || 0)).toLocaleString()} of its own trades and ` +
-    `${(+(sb.teacher_cptb_paper || 0) + +(sb.teacher_cptb_live || 0)).toLocaleString()} of CPTB's real trades (of ${tt.cptb_trades_seen ?? 0} closed). PCBP's trades last minutes, not the master's horizon, so they're on the scoreboard but not used as lessons.` : '';
+  const tsum = (b) => (+(sb[`teacher_${b}_paper`] || 0) + +(sb[`teacher_${b}_live`] || 0)).toLocaleString();
+  $('sampleNote').textContent = tt.waiting_for_predictions ? "The teachers' real trades start teaching once this bot's own predictions have proven good (Learning tab → Trade data in learning). Until then it learns from price history, its graded predictions and the teachers' opinions." : a.samples_by_source ? `Current model learned from ${n('candle')} candles, ${(+(sb.trade_paper || 0) + +(sb.trade_live || 0)).toLocaleString()} of its own trades, ` +
+    `${tsum('cptb')} of CPTB's real trades (of ${tt.cptb_trades_seen ?? 0} closed) and ${tsum('pcbp')} of PCBP's (of ${tt.pcbp_trades_seen ?? 0}).` : '';
 }
 const yesNo = (ok, good, bad) => ok ? `<span class="pill win">${good}</span>` : `<span class="pill loss">${bad}</span>`;
 async function refreshAdvisors() {
@@ -350,7 +349,7 @@ async function refreshAdvisors() {
   const live = Object.values(a.coins).reduce((n, c) => n + c.live_signals, 0);
   $('advKpis').innerHTML = [
     ['CPTB', a.cptb.enabled ? (a.cptb.ok ? 'connected' : 'not readable') : 'off', a.cptb.ok ? `${(a.cptb.predictions || 0).toLocaleString()} predictions · model v${a.cptb.champion?.version ?? '—'}` : (a.cptb.error || 'turned off in Settings')],
-    ['PCBP', a.pcbp.enabled ? (a.pcbp.ok ? `${Object.keys(a.pcbp.models || {}).length} models` : 'not readable') : 'off', a.pcbp.ok ? `${a.pcbp.interval} candles, ${a.pcbp.horizon_bars} ahead` : (a.pcbp.error || 'turned off in Settings')],
+    ['PCBP', a.pcbp.enabled ? (a.pcbp.ok ? 'connected' : 'not readable') : 'off', a.pcbp.ok ? `${(a.pcbp.predictions || 0).toLocaleString()} predictions · model v${a.pcbp.champion?.version ?? '—'}` : (a.pcbp.error || 'turned off in Settings')],
     ['Do they help?', verdict, v.covered_auc_with != null ? `AUC ${v.covered_auc_with.toFixed(3)} with vs ${v.covered_auc_without.toFixed(3)} without` : (v.note || 'trains once data is in')],
     ['Current model', v.used == null ? '—' : v.used ? 'uses them' : 'without them', `${v.mode ? `trained in ${v.mode} mode` : ''}${v.mode && v.mode !== a.mode ? ` (now ${a.mode})` : ''} · ${live.toLocaleString()} live signals recorded`],
   ].map(([t, b, d]) => `<div class="card kpi"><h3>${t}</h3><div class="v">${esc(b)}</div><div class="s">${esc(d)}</div></div>`).join('');
@@ -358,28 +357,24 @@ async function refreshAdvisors() {
   advChart.data.datasets[0].data = hist.map(h => ({x: h.version, y: h.covered_auc_with}));
   advChart.data.datasets[1].data = hist.map(h => ({x: h.version, y: h.covered_auc_without}));
   advChart.update();
-  $('advVerdict').innerHTML = hist.length ? `Rows learned from: ${(v.rows_with_cptb || 0).toLocaleString()} with a CPTB opinion, ${(v.rows_with_pcbp || 0).toLocaleString()} with PCBP's (${(v.pcbp_rows_recorded_live || 0).toLocaleString()} recorded live, the rest rebuilt from PCBP's current model).`
+  $('advVerdict').innerHTML = hist.length ? `Rows learned from: ${(v.rows_with_cptb || 0).toLocaleString()} with a CPTB opinion, ${(v.rows_with_pcbp || 0).toLocaleString()} with PCBP's. Each opinion is a prediction the bot really made at the time, read from its database.`
     : esc(v.note || 'Appears after the first training run with advisor data.');
   const sym = (s) => esc(s);
-  $('advCoins').innerHTML = '<tr><th>Coin</th><th>CPTB says</th><th>PCBP last hour</th><th>PCBP right (24h)</th><th>Agree?</th><th>Recorded</th></tr>' + Object.entries(a.coins).map(([s, c]) => {
-    const L = c.latest || {};
-    const cp = L.cptb_p == null ? `<span class="muted">${c.cptb_follows ? 'no recent call' : 'not followed by CPTB'}</span>` : `${pct(L.cptb_p, 0)} win <span class="muted">· ${(+L.cptb_age_h).toFixed(1)}h old${L.sources?.cptb === 'cptb_model' ? ' · asked its model' : ''}</span>`;
-    const pp = L.pcbp_mean60 == null ? `<span class="muted">${c.pcbp_model ? 'waiting for candles' : 'no PCBP model'}</span>` : `<span class="${cls(L.pcbp_mean60)}">${(L.pcbp_mean60 * 1e4).toFixed(2)} bp</span> <span class="muted">· ${pct(L.pcbp_up60, 0)} up</span>`;
+  const says = (L, c, b) => L[`${b}_p`] == null ? `<span class="muted">${!c[`${b}_follows`] ? `not followed by ${b.toUpperCase()}` : c.latest ? 'no recent call' : 'from the next candle'}</span>`
+    : `${pct(L[`${b}_p`], 0)} win <span class="muted">· ${(+L[`${b}_age_h`]).toFixed(1)}h old${L.sources?.[b] === `${b}_model` ? ' · asked its model' : ''}</span>`;
+  $('advCoins').innerHTML = '<tr><th>Coin</th><th>CPTB says</th><th>PCBP says</th><th>Agree?</th><th>Recorded</th></tr>' + Object.entries(a.coins).map(([s, c]) => {
+    const L = (c.latest && c.latest.v === 2) ? c.latest : {...(c.latest || {}), pcbp_p: null};
     const ag = L.agree > 0 ? '<span class="pill win">agree</span>' : L.agree < 0 ? '<span class="pill loss">disagree</span>' : '<span class="muted">—</span>';
-    return `<tr><td>${sym(s)}</td><td>${cp}</td><td>${pp}</td><td class="num">${pct(L.pcbp_hit24, 0)}</td><td>${ag}</td><td class="muted">${L.ts ? dt(L.ts) : 'next candle'} · ${c.live_signals.toLocaleString()} saved</td></tr>`;
+    return `<tr><td>${sym(s)}</td><td>${says(L, c, 'cptb')}</td><td>${says(L, c, 'pcbp')}</td><td>${ag}</td><td class="muted">${L.ts ? dt(L.ts) : 'next candle'} · ${c.live_signals.toLocaleString()} saved</td></tr>`;
   }).join('');
-  const C1 = a.cptb, ch = C1.champion || {};
-  $('advCptb').innerHTML = !C1.enabled ? '<p class="muted">Turned off in Settings.</p>' : !C1.ok
-    ? `<p class="neg" style="font-size:13px">${esc(C1.error || 'not readable')}</p><p class="muted" style="font-size:12px">Mount CPTB's data volume read-only at <code>${esc(C1.path)}</code> (see the deploy guide). This bot keeps working without it.</p>`
-    : `<div class="kv"><span>Folder</span><b><code>${esc(C1.path)}</code></b><span>Champion model</span><b>v${esc(ch.version)} · ${esc(ch.model_type || '')} · ${esc(ch.timeframe)} candles, ${esc(ch.horizon)} ahead</b>
-       <span>Its unseen-data AUC</span><b>${ch.holdout_auc ? (+ch.holdout_auc).toFixed(3) : '—'}</b><span>Predictions read</span><b>${(C1.predictions || 0).toLocaleString()} · newest ${dt(C1.last_prediction)}</b>
-       <span>Coins it follows</span><b>${esc((C1.symbols || []).join(', '))}</b></div>${C1.model_error ? `<p class="muted" style="font-size:12px">Couldn't load its model file (${esc(C1.model_error)}); its database is used instead.</p>` : ''}`;
-  const P = a.pcbp;
-  $('advPcbp').innerHTML = !P.enabled ? '<p class="muted">Turned off in Settings.</p>' : !P.ok
-    ? `<p class="neg" style="font-size:13px">${esc(P.error || 'not readable')}</p><p class="muted" style="font-size:12px">Mount PCBP's data volume read-only at <code>${esc(P.path)}</code>, and run this container as user 900 so it can read PCBP's files (see the deploy guide).</p>`
-    : '<div class="tbl"><table><tr><th>Model</th><th>Learned from</th><th>Right: all / last 200</th><th>Saved</th></tr>' + Object.entries(P.models).map(([s, m]) =>
-      `<tr><td>${sym(s)} <span class="pill ${m.kind === 'neural' ? 'buy' : ''}">${m.kind === 'neural' ? 'neural ' + esc((m.hidden || []).join('-')) : 'linear'}</span></td><td class="num">${(m.n_updates || 0).toLocaleString()} outcomes</td><td class="num">${pct(m.accuracy, 1)} / ${pct(m.rolling_accuracy, 1)}</td><td class="muted">${dt(m.saved_at)}</td></tr>`).join('') +
-      `</table></div><p class="muted" style="font-size:12px;margin-top:8px">Read-only from <code>${esc(P.path)}</code>. ${esc(P.interval)} candles, predicting ${esc(P.horizon_bars)} candles ahead.</p>`;
+  const teacherCard = (T, name) => { const ch = T.champion || {};
+    return !T.enabled ? '<p class="muted">Turned off in Settings.</p>' : !T.ok
+      ? `<p class="neg" style="font-size:13px">${esc(T.error || 'not readable')}</p><p class="muted" style="font-size:12px">Mount ${name}'s data volume read-only at <code>${esc(T.path)}</code> (see the deploy guide). This bot keeps working without it.</p>`
+      : `<div class="kv"><span>Folder</span><b><code>${esc(T.path)}</code></b><span>Champion model</span><b>v${esc(ch.version)} · ${esc(ch.model_type || 'trees (older model)')} · ${esc(ch.timeframe)} candles, ${esc(ch.horizon)} ahead</b>
+         <span>Its unseen-data AUC</span><b>${ch.holdout_auc ? (+ch.holdout_auc).toFixed(3) : '—'}</b><span>Predictions read</span><b>${(T.predictions || 0).toLocaleString()} (${(T.graded || 0).toLocaleString()} graded) · ${dt(T.first_prediction)} → ${dt(T.last_prediction)}</b>
+         <span>Coins it follows</span><b>${esc((T.symbols || []).join(', '))}</b></div>${T.model_error ? `<p class="muted" style="font-size:12px">Couldn't use its model file (${esc(T.model_error)}); its database is used instead.</p>` : ''}`; };
+  $('advCptb').innerHTML = teacherCard(a.cptb, 'CPTB');
+  $('advPcbp').innerHTML = teacherCard(a.pcbp, 'PCBP');
 }
 
 async function refreshChecks() {
@@ -633,13 +628,13 @@ async function refreshMaster() {
       <span class="progress"><i style="width:${w.toFixed(0)}%;${c.ok ? 'background:var(--green)' : ''}"></i></span></div>`;
   }).join('') + `<p class="muted small" style="margin:8px 0 0">${gate.ok ? 'All passed: it may buy, and closed trades (its own and CPTB\'s) teach it.' : 'Until all three pass it buys nothing and trades don\'t teach it; it keeps predicting and learning from price history and its teachers.'}</p>`;
   const O = r.opinions || {};
-  $('mOpin').innerHTML = '<tr><th>Coin</th><th>Master: trade wins</th><th>CPTB: trade wins</th><th>PCBP: next 5 min</th><th>PCBP: last hour</th><th>Agree?</th></tr>' +
-    Object.entries(O).map(([k, o]) => { const t = o.teachers || {}, up = (v) => v == null ? '—' : `<span class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${v > 0 ? '▲' : v < 0 ? '▼' : '•'} ${(v * 100).toFixed(3)}%</span>`;
-      const mp = o.master, cp = t.has_cptb ? t.cptb_p : null;
-      const votes = [mp != null ? mp >= 0.5 : null, cp != null ? cp >= 0.5 : null, t.pcbp_mean60 != null ? t.pcbp_mean60 > 0 : null].filter(v => v != null);
+  $('mOpin').innerHTML = '<tr><th>Coin</th><th>Master: trade wins</th><th>CPTB: trade wins</th><th>PCBP: trade wins</th><th>Agree?</th></tr>' +
+    Object.entries(O).map(([k, o]) => { const t = o.teachers || {};
+      const mp = o.master, cp = t.has_cptb ? t.cptb_p : null, pp = t.v === 2 && t.has_pcbp ? t.pcbp_p : null;
+      const votes = [mp != null ? mp >= 0.5 : null, cp != null ? cp >= 0.5 : null, pp != null ? pp >= 0.5 : null].filter(v => v != null);
       const agree = votes.length < 2 ? '—' : votes.every(v => v === votes[0]) ? `<span class="pill win">all ${votes[0] ? 'up' : 'down'}</span>` : '<span class="pill">mixed</span>';
       return `<tr><td>${esc(k)}</td><td class="num">${o.abstain ? '<span class="pill loss" title="' + esc(o.abstain) + '">abstained</span>' : mp == null ? '—' : pct(mp)}</td>
-        <td class="num">${cp == null ? '—' : pct(cp)}</td><td class="num">${up(t.pcbp_last)}</td><td class="num">${up(t.pcbp_mean60)}</td><td>${agree}</td></tr>`; }).join('');
+        <td class="num">${cp == null ? '—' : pct(cp)}</td><td class="num">${pp == null ? '—' : pct(pp)}</td><td>${agree}</td></tr>`; }).join('');
 }
 
 async function refreshEquity() {
@@ -758,7 +753,7 @@ $('closeAllBtn').onclick = () => confirm('Sell every open position now?') && act
 $('posTbl').onclick = (e) => { const id = e.target.dataset.close; if (id && confirm('Close this position?')) act(() => api(`/api/positions/${id}/close`, {}), 'Position closed'); };
 $('retrainBtn').onclick = () => act(() => api('/api/retrain', {}), 'Retraining started — takes a minute');
 $('toPaperBtn').onclick = () => act(() => api('/api/mode', {mode: 'paper'}), 'Paper mode');
-$('toLiveBtn').onclick = () => { $('liveErr').textContent = ''; $('liveWho').textContent = WS === 'cptb' ? 'CPTB' : 'The Predictions Bot'; $('liveModal').classList.add('open'); };
+$('toLiveBtn').onclick = () => { $('liveErr').textContent = ''; $('liveWho').textContent = WS === 'hub' ? 'The Predictions Bot' : WS.toUpperCase(); $('liveModal').classList.add('open'); };
 $('liveCancel').onclick = () => $('liveModal').classList.remove('open');
 $('liveGo').onclick = async () => {
   try { await api('/api/mode', {mode: 'live', password: $('livePw').value, code: $('liveCode').value.replace(/\s/g, ''), confirm: $('liveConfirm').value});

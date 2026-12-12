@@ -5,7 +5,8 @@
 #         Traefik). Users with roles and 2FA, alerts (Discord, email, browser), audit log, daily backups.
 #         It controls CPTB and PCBP through their internal APIs, with a shared key per bot, and learns from both.
 #   cptb  CPTB crypto bot, headless — private "bots" network only, no ports, no dashboard of its own
-#   pcbp  PCBP, headless (control API only) — private "bots" network only, no ports
+#   pcbp  PCBP, the same Crypto Bot code as CPTB with its own data, account and key — headless, private
+#         "bots" network only, no ports. Its history (bot.db, models/*.joblib) carries on.
 #   migrate  runs once before the bots: copies each bot's data from its OLD volume (if you name it) into this
 #            stack's volume, leaving the original untouched. Never overwrites data that's already here.
 services:
@@ -64,36 +65,35 @@ services:
     logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
 
   pcbp:
-    image: ${PCBP_IMAGE:-ghcr.io/xs-t/pcbp:latest}
+    image: ${PCBP_IMAGE:-ghcr.io/xs-t/crypto-bot:latest}   # the same Crypto Bot code as CPTB
     pull_policy: ${PULL_POLICY:-missing}
     restart: unless-stopped
     depends_on:
       migrate: {condition: service_completed_successfully}
     environment:
-      PCBP_ROLE: bot                    # the trading loop only; the hub is its dashboard
-      PCBP_OFFLINE: ${PCBP_OFFLINE:-auto}   # auto = offline simulator when no Alpaca keys are set
-      PCBP_API_PORT: "8502"             # control API for the hub, on the private network only
-      PCBP_API_HOST: 0.0.0.0
-      PCBP_API_TOKEN: ${PCBP_TOKEN:?Set PCBP_TOKEN (random, 32+ characters; the hub uses the same value)}
-      PCBP_CONFIG: /app/config/config.yaml
-      PCBP_DATA_DIR: /app/data
-      ALPACA_API_KEY_ID: ${PCBP_ALPACA_KEY_ID:-}
-      ALPACA_API_SECRET_KEY: ${PCBP_ALPACA_SECRET:-}
-      ZAI_API_KEY: ${ZAI_API_KEY:-}
-      PCBP_ALLOW_LIVE: ""
+      HEADLESS: "true"                 # no pages or password logins: only the hub, with the key below
+      INTERNAL_TOKEN: ${PCBP_TOKEN:?Set PCBP_TOKEN (random, 32+ characters, not the same as CPTB_TOKEN; the hub uses the same value)}
+      ALPACA_PAPER_KEY: ${PCBP_ALPACA_KEY_ID:?Set PCBP_ALPACA_KEY_ID (PCBP's own Alpaca paper account)}
+      ALPACA_PAPER_SECRET: ${PCBP_ALPACA_SECRET:?Set PCBP_ALPACA_SECRET}
+      ALPACA_LIVE_KEY: ${PCBP_ALPACA_LIVE_KEY:-}
+      ALPACA_LIVE_SECRET: ${PCBP_ALPACA_LIVE_SECRET:-}
+      DATA_SOURCE: ${DATA_SOURCE:-alpaca}
+      SESSION_HOURS: ${SESSION_HOURS:-12}
+      TZ: ${TZ:-America/Chicago}
+      HOST: 0.0.0.0
+      PORT: "8000"
+      DATA_DIR: /data
     volumes:
-      - pcbp-data:/app/data
+      - pcbp-data:/data
     networks: [bots]
-    read_only: true
-    tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    mem_limit: ${PCBP_MEM_LIMIT:-512m}
+    mem_limit: ${PCBP_MEM_LIMIT:-2g}
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8502/healthz', timeout=4).status == 200 else 1)"]
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
-      start_period: 60s
+      start_period: 90s
       retries: 3
     logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
 
@@ -124,7 +124,7 @@ services:
       REQUIRE_2FA: ${REQUIRE_2FA:-true}
       CPTB_URL: http://cptb:8000       # the other bots, over the private network
       CPTB_TOKEN: ${CPTB_TOKEN:?Set CPTB_TOKEN}
-      PCBP_URL: http://pcbp:8502
+      PCBP_URL: http://pcbp:8000       # PCBP runs the Crypto Bot code, like CPTB
       PCBP_TOKEN: ${PCBP_TOKEN:?Set PCBP_TOKEN}
       ALERT_DISCORD_WEBHOOK: ${ALERT_DISCORD_WEBHOOK:-}   # alerts: can also be set on the dashboard's Alerts page
       ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
@@ -137,8 +137,6 @@ services:
       BACKUP_DIR: /backups
       CPTB_DATA_DIR: /advisors/cptb    # their data, read-only, for learning from them
       PCBP_DATA_DIR: /advisors/pcbp
-      PCBP_BAR_INTERVAL: ${PCBP_BAR_INTERVAL:-1Min}   # = bar_interval in PCBP's config.yaml
-      PCBP_HORIZON_BARS: ${PCBP_HORIZON_BARS:-5}      # = horizon_bars in PCBP's config.yaml
     volumes:
       - hub-data:/data
       - cptb-data:/advisors/cptb:ro
@@ -188,7 +186,7 @@ volumes:
   old-cptb:
     name: ${OLD_CPTB_VOLUME:-bots_no_old_data}
   old-pcbp:
-    name: ${OLD_PCBP_VOLUME:-pcbp_data}           # PCBP's stacks always used this name
+    name: ${OLD_PCBP_VOLUME:-pcbp_data}           # the volume holding PCBP's bot.db and models/*.joblib
 
 networks:
   bots:

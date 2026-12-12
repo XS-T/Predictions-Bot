@@ -6,7 +6,7 @@ One stack runs everything, and **one dashboard** controls it all:
 |---|---|---|
 | `hub` | **Predictions Bot + the dashboard for all three bots.** The only container on Traefik. | `https://BOT_DOMAIN/` |
 | `cptb` | CPTB crypto bot, headless | only the hub, over the private `bots` network |
-| `pcbp` | PCBP, headless (its control API only) | only the hub, over the private `bots` network |
+| `pcbp` | PCBP: the same Crypto Bot image as CPTB, with its own data, Alpaca account and key, headless | only the hub, over the private `bots` network |
 | `migrate` | Runs once before the bots start: brings existing data across | (exits when done) |
 
 - **One login, one dashboard.** CPTB and PCBP have no pages, no password logins and no published ports. The hub's server talks to them over the private `bots` network with a shared key per bot (`CPTB_TOKEN`, `PCBP_TOKEN`) and tells each bot which hub user acted, so their own logs say who did what. Browsers only ever talk to the hub and never see those keys.
@@ -29,23 +29,24 @@ Files:
 |---|---|---|
 | `hub`, `migrate` | `ghcr.io/xs-t/predictions-bot:latest` | this repo, `main` |
 | `cptb` | `ghcr.io/xs-t/crypto-bot:latest` | XS-T/CPTB, `master` |
-| `pcbp` | `ghcr.io/xs-t/pcbp:latest` | XS-T/PCBP, `main` |
+| `pcbp` | `ghcr.io/xs-t/crypto-bot:latest` (the same image as `cptb`) | XS-T/CPTB, `master` |
 
 Each repo's GitHub Action runs its tests first, then publishes `:latest` from the default branch; pull requests only do a test build. After merging a change in any repo, wait for its Action to finish (green tick), then update the stack with **Re-pull image** ticked. Override any image with `HUB_IMAGE`, `CPTB_IMAGE` or `PCBP_IMAGE`.
 
-Use images from the same period for all three. The hub reads CPTB's and PCBP's data and model formats, so a much older CPTB or PCBP image may show as not answering or as failing checks.
+Use images from the same period. The hub reads CPTB's and PCBP's data and model formats, so a much older Crypto Bot image may show as not answering or as failing checks.
 
 ---
 
 ## Moving from separate stacks (your existing data)
 
-Your data lives in the bots' old volumes (CPTB's is usually `<stack name>_crypto-bot-data`, PCBP's is `pcbp_data`). The `migrate` step copies each one into this stack **once**:
+Your data lives in the bots' old volumes (CPTB's is usually `<stack name>_crypto-bot-data`; PCBP's is the one holding its `bot.db` and `models/model_<number>.joblib`). The `migrate` step copies each one into this stack **once**:
 
 - **The originals are never changed.** They're mounted read-only, so they stay as a backup until you delete them yourself.
 - **Databases are copied consistently.** It uses SQLite's own backup method, then checks the copy table by table, row counts included. Other files keep their owner and permissions.
 - **Nothing half-copied is ever used.** The copy is built in a temporary folder and only moved into place once it's complete and checked. If anything fails, the bots don't start, the log says why, and the next deploy tries again from scratch.
 - **It never overwrites.** If this stack's volume for a bot already has data, it's left exactly as it is, so redeploying is always safe.
 - **It won't copy from a running bot.** If the old CPTB or PCBP still looks active (files changed in the last two minutes), it stops with a message, because two copies of a bot must never trade at the same time.
+- **PCBP runs the Crypto Bot code.** Its volume must hold that bot's data (`bot.db`, `secret.key`, `models/*.joblib`). Files the old 1-minute PCBP program wrote (`journal.jsonl`, `models/model_BTCUSD.json` and the like) are moved into `.pcbp-1min-program/` inside the same volume: kept, never deleted, and never read. Data sitting one folder down (`data/bot.db`) is moved to the top. An old volume that holds only 1-minute program files isn't copied.
 - **A record of each migration** is kept in the hub's volume and shown on the dashboard's **System** page.
 
 Steps:
@@ -57,10 +58,17 @@ Steps:
 
 **Inside each bot, existing data upgrades itself:**
 - **CPTB and the Predictions Bot** add any missing database columns on start and keep all rows. Existing models keep working on the inputs they were trained on.
-- **PCBP** upgrades older model checkpoints (linear → neural network, 12 → 52 inputs), each copied first to `models/backup/` in its volume. The upgraded model predicts exactly what the old one did, then keeps learning.
+- **PCBP** is the same: its October-onward predictions, graded results and models all load. Its old champion keeps predicting on the inputs it was trained on. If the newer code grades wins differently from when that model was trained, the first training run replaces it (it stays under Retired, with **Use** to switch back).
 - **Existing hub accounts** become admins and are asked to set up 2FA at their next sign-in.
 
-**Prefer to keep using an old volume in place?** Set `CPTB_VOLUME=<old name>` (or `PCBP_VOLUME=pcbp_data`). The migrate step sees data there and leaves it alone.
+**Prefer to keep using an old volume in place?** Set `CPTB_VOLUME=<old name>` (or `PCBP_VOLUME=<old name>`). The migrate step sees data there and leaves it alone (apart from setting aside 1-minute program files in PCBP's).
+
+**PCBP's history only in a zip** (a backup with `bot.db`, `secret.key` and `models/` at its top): load it into a new volume and point `OLD_PCBP_VOLUME` at it. This only fills an empty or 1-minute-only PCBP volume; one that already has a `bot.db` is kept.
+```
+docker volume create pcbp_history
+docker run --rm -u 0 -v pcbp_history:/v -v /path/to/BackupData.zip:/b.zip:ro ghcr.io/xs-t/predictions-bot:latest \
+  python -c "import zipfile; zipfile.ZipFile('/b.zip').extractall('/v')"
+```
 
 **Rolling back:** stop this stack and start the old one again. Its volume was never touched.
 
@@ -68,11 +76,11 @@ Steps:
 
 ## Deploy (Portainer + Traefik)
 
-1. **Alpaca:** each trading bot needs its own paper account (CPTB, Predictions Bot, and PCBP if it trades). In Alpaca's account menu, open another paper account for each and generate keys there.
+1. **Alpaca:** each trading bot needs its own paper account (CPTB, PCBP and the Predictions Bot). In Alpaca's account menu, open another paper account for each and generate keys there.
 2. **Keys between the bots:** make two random values, 32+ characters each, for example `openssl rand -hex 32` twice. They go in `CPTB_TOKEN` and `PCBP_TOKEN`.
 3. **Images:** a private repo's image needs Portainer to have a GHCR login (Registries → Add registry → `ghcr.io`, your GitHub user, a classic token with `read:packages`), or the package made public. **"unauthorized"** on deploy means an image couldn't be pulled: check the name first, then the login.
 4. **Portainer:** Stacks → Add stack → **Web editor** → paste `deploy/stack.yml`.
-5. **Environment variables:** upload a filled-in `deploy/stack.env.example`. Required: `BOT_DOMAIN`, `HUB_ADMIN_PASSWORD`, `CPTB_TOKEN`, `PCBP_TOKEN`, `CPTB_ALPACA_PAPER_KEY/SECRET`, `HUB_ALPACA_PAPER_KEY/SECRET`. PCBP's keys are optional; without them it runs its simulator.
+5. **Environment variables:** upload a filled-in `deploy/stack.env.example`. Required: `BOT_DOMAIN`, `HUB_ADMIN_PASSWORD`, `CPTB_TOKEN`, `PCBP_TOKEN`, `CPTB_ALPACA_PAPER_KEY/SECRET`, `HUB_ALPACA_PAPER_KEY/SECRET`, `PCBP_ALPACA_KEY_ID/SECRET`. `PCBP_IMAGE` is `ghcr.io/xs-t/crypto-bot:latest` by default: if your saved variables still say `ghcr.io/xs-t/pcbp:latest`, change or delete that line.
 6. **Deploy.** `migrate` runs and exits, then the three bots start.
 7. **Open `https://BOT_DOMAIN/`,** sign in as `HUB_ADMIN_USER` / `HUB_ADMIN_PASSWORD`, and set up 2FA when asked. Then:
    - **Overview** should show all three bots answering.
@@ -80,12 +88,12 @@ Steps:
    - **Alerts** page: add your Discord webhook and/or email, and press **Send a test alert**.
    - **Users** page: add accounts for anyone else (viewer or admin).
    - **System** page: press **Back up now** once to confirm backups work.
-   - **Each bot's Settings:** press **Run paper trade test** (Predictions Bot and CPTB) to confirm orders reach Alpaca.
+   - **Each bot's Settings:** press **Run paper trade test** to confirm orders reach Alpaca.
 
 **What the first days look like:**
-- **Downloads:** CPTB and the Predictions Bot fetch every hourly bar Alpaca has, train, then download all 1-minute history in the background (roughly 150–250 MB per coin, per bot) and retrain once it's done. The status strip on each bot's page shows progress.
-- **No trades at first is normal.** Every bot is locked until its predictions prove accurate: 300+ graded predictions with AUC 0.55+ and honest confidence for the Predictions Bot and CPTB (days to weeks on hourly and 4-hour candles), and 1,000 graded predictions at 53%+ per coin for PCBP (about 17 hours). The overview shows each bot as "locked" with what it's waiting for, and you get an alert when one unlocks.
-- **The Teachers tab** will say "not enough data" for a while; the teacher history grows every hour all three run.
+- **Downloads:** each bot fetches every hourly bar Alpaca has (PCBP only the hours since its last run), train, then download all 1-minute history in the background (roughly 150–250 MB per coin, per bot) and retrain once it's done. The status strip on each bot's page shows progress.
+- **No trades at first is normal.** Every bot is locked until its predictions prove accurate: 300+ graded predictions with AUC 0.55+ and honest confidence (days to weeks on hourly and 4-hour candles; PCBP already has 2,000+ graded, so for it the model's skill decides). The overview shows each bot as "locked" with what it's waiting for, and you get an alert when one unlocks.
+- **The Teachers tab** uses PCBP's history from the first training run; CPTB's part says "not enough data" until CPTB has predicted for a while.
 
 Match these to your Traefik:
 
@@ -117,7 +125,7 @@ Match these to your Traefik:
 
 **Incident checklist** (a bot misbehaves, or an alert you don't expect):
 1. **Stop it:** **Kill all** in the top bar stops new trades on every bot at once; use **Stop + sell everything** to close positions too.
-2. **Look:** check the alert's bot page, the Checks tab (Predictions Bot, CPTB) or "Is it working?" (PCBP), its Logs, and the Audit page for recent changes.
+2. **Look:** check the alert's bot page, its Checks tab, its Logs, and the Audit page for recent changes.
 3. **Fix and resume:** reset each bot's kill switch on its own page, then start trading again.
 
 ---

@@ -37,11 +37,12 @@ ACTIVE_WINDOW = float(os.getenv("MIGRATE_ACTIVE_WINDOW", "120"))  # seconds
 
 # bot -> (default uid, default gid) of the user its container runs as
 BOTS = {
-    "hub": (900, 900),      # Predictions Bot (same uid as PCBP so it can read PCBP's files)
+    "hub": (900, 900),      # Predictions Bot
     "cptb": (10001, 10001),
-    "pcbp": (900, 900),     # PCBP's data folder is mode 700, so only its uid matters
+    "pcbp": (10001, 10001), # PCBP runs the same Crypto Bot image as CPTB
 }
-IGNORE = {TMP, RECORDS, "lost+found"}
+SET_ASIDE = ".pcbp-1min-program"   # files of the old 1-minute PCBP program, moved here (kept, never deleted)
+IGNORE = {TMP, RECORDS, "lost+found", SET_ASIDE}
 
 
 def log(msg: str):
@@ -89,6 +90,31 @@ def copy_owner(src: Path, dst: Path):
         os.chmod(dst, st.st_mode & 0o7777)
 
 
+def readable_by_hub(new: Path) -> int:
+    """The hub reads CPTB's and PCBP's databases and models through a read-only mount, as another user. Make the
+    folders and those files world-readable (never secret.key or the initial password)."""
+    fixed = 0
+    for root, dirs, files in os.walk(new):
+        rel_root = Path(root).relative_to(new)
+        if rel_root.parts and rel_root.parts[0] in IGNORE:
+            dirs[:] = []
+            continue
+        targets = [(Path(root), 0o755)]
+        for f in files:
+            rel = rel_root / f
+            if (len(rel.parts) == 1 and f.startswith("bot.db")) or (rel.parts[0] == "models" and f.endswith(".joblib")):
+                targets.append((Path(root) / f, 0o644))
+        for p, need in targets:
+            try:
+                st = os.lstat(p)
+                if not p.is_symlink() and st.st_mode & need != need:
+                    os.chmod(p, (st.st_mode | need) & 0o7777)
+                    fixed += 1
+            except OSError:
+                continue
+    return fixed
+
+
 def repair_owner(new: Path, uid: int, gid: int) -> int:
     """Give everything in a bot's volume to the user that bot runs as, readable and writable by it. Old volumes can
     come from containers that ran as another user; their files would then be unreadable to the bot (and to the hub,
@@ -115,7 +141,83 @@ def repair_owner(new: Path, uid: int, gid: int) -> int:
 
 
 # a bot's data folder is recognised by these; an old volume may hold it one level down (e.g. data/models)
-MARKERS = {"hub": ("bot.db",), "cptb": ("bot.db",), "pcbp": ("models", "journal.jsonl")}
+MARKERS = {"hub": ("bot.db",), "cptb": ("bot.db",), "pcbp": ("bot.db",)}
+
+# what the old 1-minute PCBP program kept in its data folder (the Crypto Bot keeps bot.db, secret.key, models/*.joblib)
+ONE_MIN_FILES = ("journal.jsonl", "equity.jsonl", "risk_state.json", "control.json", "control.json.tmp")
+ONE_MIN_PREFIXES = ("window_", "pending_", "mtf_", "open_trade_", "predictions_")
+
+
+def _is_1min_file(rel: Path) -> bool:
+    if len(rel.parts) == 1:
+        n = rel.name
+        return n in ONE_MIN_FILES or (n.startswith(ONE_MIN_PREFIXES) and n.endswith((".json", ".jsonl")))
+    if rel.parts[0] == "models":
+        return (len(rel.parts) == 2 and rel.name.startswith("model_") and rel.suffix == ".json") or rel.parts[1] == "backup"
+    return False
+
+
+def set_aside_1min_program(new: Path, uid: int, gid: int) -> int:
+    """PCBP now runs the Crypto Bot code. Files the old 1-minute PCBP program wrote into this volume would sit
+    beside (or instead of) the Crypto Bot's data; move them into SET_ASIDE so nothing reads them by mistake. They
+    are kept, never deleted. Crypto Bot files (bot.db, secret.key, models/*.joblib) are never touched."""
+    moved = 0
+    dest_root = new / SET_ASIDE
+    for root, dirs, files in os.walk(new):
+        rel_root = Path(root).relative_to(new)
+        if rel_root.parts and rel_root.parts[0] in IGNORE:
+            dirs[:] = []
+            continue
+        if rel_root == Path("models") and "backup" in dirs:
+            dirs.remove("backup")
+            src = new / "models" / "backup"
+            dst = dest_root / "models" / "backup"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists():
+                dst = dst.with_name(f"backup-{int(time.time())}")
+            os.rename(src, dst)
+            moved += 1
+        for f in files:
+            rel = rel_root / f
+            if not _is_1min_file(rel):
+                continue
+            dst = dest_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists():
+                dst = dst.with_name(f"{dst.stem}.{int(time.time())}{dst.suffix}")
+            os.rename(new / rel, dst)
+            moved += 1
+    if moved:
+        for root, dirs, files in os.walk(dest_root):
+            for name in [None, *dirs, *files]:
+                p = Path(root) if name is None else Path(root) / name
+                try:
+                    os.lchown(p, uid, gid)
+                except OSError:
+                    pass
+    return moved
+
+
+def lift_nested(bot: str, new: Path) -> str | None:
+    """An earlier copy may have put a bot's data one level down (data/bot.db). Move it to the volume root, where
+    the bot looks, unless the root already has its own database."""
+    if any((new / m).exists() for m in MARKERS[bot]):
+        return None
+    for sub in ("data", "app/data"):
+        src = new / sub
+        if any((src / m).exists() for m in MARKERS[bot]):
+            for name in os.listdir(src):
+                target = new / name
+                if target.exists():
+                    if target.is_dir() and (src / name).is_dir():
+                        for inner in os.listdir(src / name):
+                            if not (target / inner).exists():
+                                os.rename(src / name / inner, target / inner)
+                        continue
+                    continue
+                os.rename(src / name, target)
+            return sub
+    return None
 
 
 def data_root(bot: str, old: Path) -> Path:
@@ -208,17 +310,34 @@ def migrate_one(bot: str, records: Path) -> bool:
     if (new / TMP).exists() and not entries(new):
         shutil.rmtree(new / TMP)
         log(f"{bot}: cleared an unfinished earlier attempt")
+    if bot == "pcbp":
+        n = set_aside_1min_program(new, uid, gid)
+        if n:
+            log(f"pcbp: moved {n} file(s) of the old 1-minute PCBP program into {SET_ASIDE}/ (kept; PCBP now runs the "
+                f"Crypto Bot code and doesn't read them)")
+        sub = lift_nested(bot, new)
+        if sub:
+            log(f"pcbp: its Crypto Bot data was in '{sub}/' inside its volume; moved it to the top, where the bot reads it")
+        if not (new / "bot.db").exists() and entries(new) and set(entries(new)) <= {"models"} \
+                and not any((new / "models").iterdir()):
+            os.rmdir(new / "models")   # only the 1-minute program's empty models/ is left: treat as empty
     if entries(new):
         log(f"{bot}: its volume already has data, leaving it as it is")
         n = repair_owner(new, uid, gid)
         if n:
             log(f"{bot}: gave {n} file(s)/folder(s) to uid {uid} so the bot can read and write them")
+        if bot in ("cptb", "pcbp") and readable_by_hub(new):
+            log(f"{bot}: made its database and models readable to the hub (read-only)")
         if not record.exists():
             write_record(record, {"bot": bot, "result": "kept existing data", "at": time.time()})
         return True
+    if bot == "pcbp" and entries(old) and not (data_root(bot, old) / "bot.db").exists():
+        log("pcbp: the old volume holds no Crypto Bot database (bot.db), only files of the old 1-minute PCBP program; "
+            "those aren't copied. If your PCBP history is elsewhere, set OLD_PCBP_VOLUME to that volume and redeploy.")
+        old = old / ".nothing"   # treated as empty below
     if not entries(old):
         os.chown(new, uid, gid)
-        os.chmod(new, 0o700 if bot == "pcbp" else 0o755)
+        os.chmod(new, 0o755)
         log(f"{bot}: nothing to migrate (fresh start); folder handed to uid {uid}")
         if not record.exists():
             write_record(record, {"bot": bot, "result": "fresh start", "at": time.time()})
@@ -234,6 +353,8 @@ def migrate_one(bot: str, records: Path) -> bool:
     try:
         summary = copy_bot(data_root(bot, old), new)
         summary["ownership_fixed"] = repair_owner(new, uid, gid)
+        if bot in ("cptb", "pcbp"):
+            readable_by_hub(new)
     except Exception as e:
         log(f"{bot}: migration FAILED: {type(e).__name__}: {e}. Nothing was moved into place; "
             f"the original data is untouched. Fix the cause and redeploy.")

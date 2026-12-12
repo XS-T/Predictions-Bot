@@ -5,7 +5,7 @@ secret (X-Internal-Token) and names the hub user acting (X-Acting-User), so each
 The browser only ever talks to the hub; it never sees the bots' tokens.
 
   /api/bot/cptb/<path>  -> CPTB  /api/<path>       (any CPTB dashboard call; same paths as this bot's own)
-  /api/bot/pcbp/<path>  -> PCBP  /api/<path>       (status, journal, validate, control/*)
+  /api/bot/pcbp/<path>  -> PCBP  /api/<path>       (PCBP runs the same code as CPTB: same API)
 
 A monitor thread watches all three bots and raises alerts: a bot going down or coming back, kill switches,
 paper/live and pause changes, trades, errors, failing checks, and the daily backup.
@@ -28,8 +28,7 @@ from .db import Event, Trade, get_setting, get_settings, log, session, set_setti
 LABELS = {"hub": "Predictions Bot", "cptb": "CPTB", "pcbp": "PCBP"}
 # CPTB endpoints the hub must not forward: logins and passwords belong to the hub alone
 CPTB_BLOCKED = {"login", "logout", "password"}
-PCBP_ALLOWED_GET = {"status", "journal", "validate", "trades", "predictions", "learning", "settings", "checks", "equity"}
-PCBP_ALLOWED_POST = {"control/pause", "control/kill", "control/close", "control/overrides", "settings"}
+CPTB_LIKE = ("cptb", "pcbp")  # both run the Crypto Bot code headless; same API, same dashboard
 
 
 def bots() -> dict[str, dict]:
@@ -99,10 +98,8 @@ def forward_allowed(bot: str, method: str, path: str) -> bool:
     path = path.strip("/")
     if ".." in path or path.startswith("/"):
         return False
-    if bot == "cptb":
+    if bot in CPTB_LIKE:
         return path.split("/")[0] not in CPTB_BLOCKED
-    if bot == "pcbp":
-        return path in (PCBP_ALLOWED_GET if method == "GET" else PCBP_ALLOWED_POST)
     return False
 
 
@@ -138,24 +135,6 @@ def summarize_cptb_like(st: dict) -> dict:
     }
 
 
-def summarize_pcbp(st: dict) -> dict:
-    acct, ctl, kill = st.get("account") or {}, st.get("control") or {}, st.get("kill_switch") or {}
-    models = st.get("models") or {}
-    accs = [m.get("rolling_accuracy") for m in models.values() if (m.get("outcomes") or 0) >= 50]
-    locked = bool(models) and not any(m.get("trading_unlocked", True) for m in models.values())
-    return {
-        "up": True, "mode": st.get("mode"), "trading": not ctl.get("paused") and not kill.get("on") and not locked,
-        "locked": locked,
-        "trading_enabled": not ctl.get("paused"), "kill_switch": bool(kill.get("on")),
-        "equity": _num(acct.get("equity")), "day_pnl": None, "account_error": acct.get("error"),
-        "positions": len(acct.get("positions") or {}), "symbols": st.get("symbols") or [],
-        "timeframe": st.get("bar_interval"), "horizon_bars": st.get("horizon_bars"), "offline": st.get("offline"),
-        "model": {"updates": sum(m.get("n_updates") or 0 for m in models.values()),
-                  "rolling_accuracy": min(accs) if accs else None, "count": len(models)},
-        "last_tick": (st.get("loop") or {}).get("last_iteration_at"), "version": st.get("version"),
-    }
-
-
 def overview(local_status, username: str = "") -> dict:
     """All three bots at a glance. local_status() returns this hub's own /api/status payload."""
     out = {}
@@ -163,11 +142,11 @@ def overview(local_status, username: str = "") -> dict:
         out["hub"] = {"name": "hub", "label": LABELS["hub"], **summarize_cptb_like(local_status())}
     except Exception as e:  # noqa: BLE001
         out["hub"] = {"name": "hub", "label": LABELS["hub"], "up": False, "error": f"{type(e).__name__}: {e}"[:200]}
-    for bot, fn, path in (("cptb", summarize_cptb_like, "api/status"), ("pcbp", summarize_pcbp, "api/status")):
+    for bot in CPTB_LIKE:
         row = {"name": bot, "label": LABELS[bot], "connected": connected(bot)}
         if row["connected"]:
             try:
-                row.update(fn(call(bot, "GET", path, timeout=15)))
+                row.update(summarize_cptb_like(call(bot, "GET", "api/status", timeout=15)))
             except BotError as e:
                 row.update(up=False, error=e.detail)
         else:
@@ -184,10 +163,9 @@ def pause_all(user: str, pause: bool = True) -> dict:
     set_setting("trading_enabled", not pause)
     log(f"Trading {'PAUSED' if pause else 'ENABLED'} by {user} (all bots)", "warn")
     res["hub"] = "ok"
-    for bot, path, body in (("cptb", "api/trading", {"enabled": not pause}),
-                            ("pcbp", "api/control/pause", {"paused": pause})):
+    for bot in CPTB_LIKE:
         try:
-            call(bot, "POST", path, user=user, body=body)
+            call(bot, "POST", "api/trading", user=user, body={"enabled": not pause})
             res[bot] = "ok"
         except BotError as e:
             res[bot] = e.detail
@@ -206,12 +184,9 @@ def kill_all(user: str, close: bool) -> dict:
             res["hub_close"] = str(e)[:200]
     log(f"Kill switch ON by {user} (all bots){' and positions closed' if close else ''}", "warn")
     res["hub"] = "ok"
-    for bot, calls in (("cptb", [("api/kill", {"on": True, "close_all": close})]),
-                       ("pcbp", [("api/control/kill", {"on": True, "reason": f"kill all by {user}"})] +
-                        ([("api/control/close", {})] if close else []))):
+    for bot in CPTB_LIKE:
         try:
-            for path, body in calls:
-                call(bot, "POST", path, user=user, body=body, timeout=60)
+            call(bot, "POST", "api/kill", user=user, body={"on": True, "close_all": close}, timeout=60)
             res[bot] = "ok"
         except BotError as e:
             res[bot] = e.detail
@@ -234,7 +209,7 @@ def validate_all(local_validate) -> dict:
         res["hub"] = {"label": LABELS["hub"], "up": True, "checks": _norm_checks(v.get("checks"))}
     except Exception as e:  # noqa: BLE001
         res["hub"] = {"label": LABELS["hub"], "up": False, "error": str(e)[:200], "checks": []}
-    for bot in ("cptb", "pcbp"):
+    for bot in CPTB_LIKE:
         try:
             v = call(bot, "GET", "api/validate", timeout=30)
             res[bot] = {"label": LABELS[bot], "up": True, "checks": _norm_checks(v.get("checks"))}
@@ -379,21 +354,18 @@ class Monitor:
                                "Recent predictions were overconfident. See the bot's Checks tab.", cooldown=0)
 
     def check_bots(self):
-        for bot in ("cptb", "pcbp"):
+        for bot in CPTB_LIKE:
             if not bots()[bot]["url"]:
                 continue
             label = LABELS[bot]
             try:
                 st = call(bot, "GET", "api/status", timeout=15)
-                summary = (summarize_cptb_like if bot == "cptb" else summarize_pcbp)(st)
+                summary = summarize_cptb_like(st)
                 if self.down_count.get(bot, 0) >= 2:
                     alerts.raise_alert("info", bot, "bot_down", f"{label} is back", "Answering the hub again.", cooldown=0)
                 self.down_count[bot] = 0
                 self._changes(bot, summary)
-                if bot == "cptb":
-                    self._cptb_trades_and_errors(st)
-                else:
-                    self._pcbp_journal(st)
+                self._trades_and_errors(bot, st)
             except BotError as e:
                 self.down_count[bot] = self.down_count.get(bot, 0) + 1
                 if self.down_count[bot] == 2:  # two misses in a row (~1 minute), not one blip
@@ -431,60 +403,38 @@ class Monitor:
         for _id, msg in errs:
             alerts.raise_alert("error", "hub", "error", "Predictions Bot error", msg[:500], key=f"hub_err:{msg[:60]}")
 
-    def _cptb_trades_and_errors(self, st: dict):
+    def _trades_and_errors(self, bot: str, st: dict):
+        label = LABELS[bot]
         # buys: new bot-managed positions; sells: new closed trades
         pos = {p["id"]: p for p in st.get("positions") or [] if p.get("managed") and p.get("id")}
-        if "cptb_pos" in self.cursors:
+        if f"{bot}_pos" in self.cursors:
             for pid in sorted(pos):
-                if pid > self.cursors["cptb_pos"]:
+                if pid > self.cursors[f"{bot}_pos"]:
                     p = pos[pid]
-                    alerts.raise_alert("info", "cptb", "trade", f"CPTB BUY {p.get('symbol')}",
+                    alerts.raise_alert("info", bot, "trade", f"{label} BUY {p.get('symbol')}",
                                        _open_text(p.get("bot_qty") or p.get("qty"), p.get("avg_entry_price"),
                                                   p.get("cost_basis"), (st.get("settings") or {}).get("mode"),
                                                   p.get("prob")), cooldown=0)
-        self.cursors["cptb_pos"] = max(list(pos) + [self.cursors.get("cptb_pos", 0)])
-        trades = call("cptb", "GET", "api/trades", params={"limit": 20}, timeout=15)
+        self.cursors[f"{bot}_pos"] = max(list(pos) + [self.cursors.get(f"{bot}_pos", 0)])
+        trades = call(bot, "GET", "api/trades", params={"limit": 20}, timeout=15)
         ids = [t.get("id") or 0 for t in trades]
-        if "cptb_trade" not in self.cursors:
-            self.cursors["cptb_trade"] = max(ids, default=0)
+        if f"{bot}_trade" not in self.cursors:
+            self.cursors[f"{bot}_trade"] = max(ids, default=0)
         else:
             for t in sorted(trades, key=lambda t: t.get("id") or 0):
-                if (t.get("id") or 0) > self.cursors["cptb_trade"]:
-                    alerts.raise_alert("info", "cptb", "trade", f"CPTB SELL {t.get('symbol')}", _closed_text(t), cooldown=0)
-            self.cursors["cptb_trade"] = max(ids + [self.cursors["cptb_trade"]])
-        evs = call("cptb", "GET", "api/events", params={"limit": 20, "level": "error"}, timeout=15)
+                if (t.get("id") or 0) > self.cursors[f"{bot}_trade"]:
+                    alerts.raise_alert("info", bot, "trade", f"{label} SELL {t.get('symbol')}", _closed_text(t), cooldown=0)
+            self.cursors[f"{bot}_trade"] = max(ids + [self.cursors[f"{bot}_trade"]])
+        evs = call(bot, "GET", "api/events", params={"limit": 20, "level": "error"}, timeout=15)
         newest = max((e.get("ts") or 0 for e in evs), default=0)
-        if "cptb_err" not in self.cursors:
-            self.cursors["cptb_err"] = newest
+        if f"{bot}_err" not in self.cursors:
+            self.cursors[f"{bot}_err"] = newest
             return
         for e in sorted(evs, key=lambda e: e.get("ts") or 0):
-            if (e.get("ts") or 0) > self.cursors["cptb_err"]:
-                alerts.raise_alert("error", "cptb", "error", "CPTB error", str(e.get("message"))[:500],
-                                   key=f"cptb_err:{str(e.get('message'))[:60]}")
-        self.cursors["cptb_err"] = max(newest, self.cursors["cptb_err"])
-
-    def _pcbp_journal(self, st: dict):
-        j = call("pcbp", "GET", "api/journal", params={"limit": 200}, timeout=15)
-        newest = max((e.get("ts") or 0 for e in j), default=0)
-        if "pcbp_j" not in self.cursors:
-            self.cursors["pcbp_j"] = newest
-        else:
-            for e in sorted(j, key=lambda e: e.get("ts") or 0):
-                if (e.get("ts") or 0) <= self.cursors["pcbp_j"]:
-                    continue
-                if e.get("type") == "trade":
-                    alerts.raise_alert("info", "pcbp", "trade", f"PCBP {str(e.get('side', '')).upper()} {e.get('symbol')}",
-                                       f"{e.get('qty')} @ {e.get('price')} ({e.get('mode', 'paper')}), predicted "
-                                       f"{(_num(e.get('predicted_return')) or 0) * 100:+.2f}%", cooldown=0)
-            self.cursors["pcbp_j"] = max(newest, self.cursors["pcbp_j"])
-        errs = (st.get("loop") or {}).get("errors") or []
-        seen = self.cursors.get("pcbp_errs", None)
-        if seen is not None:
-            for e in errs:
-                txt = json.dumps(e, default=str) if not isinstance(e, str) else e
-                if txt not in seen:
-                    alerts.raise_alert("error", "pcbp", "error", "PCBP error", txt[:500], key=f"pcbp_err:{txt[:60]}")
-        self.cursors["pcbp_errs"] = {json.dumps(e, default=str) if not isinstance(e, str) else e for e in errs}
+            if (e.get("ts") or 0) > self.cursors[f"{bot}_err"]:
+                alerts.raise_alert("error", bot, "error", f"{label} error", str(e.get("message"))[:500],
+                                   key=f"{bot}_err:{str(e.get('message'))[:60]}")
+        self.cursors[f"{bot}_err"] = max(newest, self.cursors[f"{bot}_err"])
 
     def check_validation(self):
         if time.time() - self.last_validate < 900:

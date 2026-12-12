@@ -112,7 +112,7 @@ class AdvisorSignal(Base):
     symbol = Column(String(20), index=True, nullable=False)
     ts = Column(Integer, index=True, nullable=False)   # decision time (candle close)
     values = Column(JSON)                              # the advisor inputs
-    sources = Column(JSON)                             # where each came from (cptb_db / cptb_model / pcbp_model)
+    sources = Column(JSON)                             # where each came from (cptb_db / cptb_model / pcbp_db / pcbp_model)
     __table_args__ = (UniqueConstraint("symbol", "ts", name="uq_advisor_signal"),)
 
 
@@ -281,8 +281,8 @@ DEFAULT_SETTINGS = {
     "learn_from_teacher_trades": True, # CPTB's real closed trades become training examples for this bot
     "advisor_mode": "auto",           # auto: use advisors only while they help on unseen data | always | off
     "use_cptb": True,                 # read CPTB's predictions/model as inputs
-    "use_pcbp": True,                 # read PCBP's models as inputs
-    "pcbp_history_days": 90,          # short-candle history kept for PCBP (also how far back its view is replayed)
+    "use_pcbp": True,                 # read PCBP's predictions and models as inputs
+    "pcbp_history_days": 90,          # unused since PCBP runs the Crypto Bot code (kept so older settings still load)
     "advisor_lookback": 50,           # graded predictions used for each bot's recent track record
     "history_days": 0,                # 0 = every bar Alpaca has; otherwise only the last N days
     # fee_rate + slippage are NOT user settings: the engine sets them from Alpaca (account crypto_tier ->
