@@ -117,7 +117,7 @@ const FIELDS = [
   ['model_type', 'Model', ['ensemble', 'neural', 'gbm'], 'ensemble = neural network + gradient-boosted trees, blend learned from data'],
   ['timeframe', 'Timeframe', ['1h', '4h'], 'Candle size the model trades on'],
   ['advisor_mode', 'Learn from CPTB & PCBP', ['auto', 'always', 'off'], 'auto = use their opinions only while they help on unseen data (re-tested every training run)'],
-  ['learn_from_teacher_trades', 'Learn from CPTB\'s real trades', 'bool', 'Its closed trades on its own Alpaca account become training examples'],
+  ['learn_from_teacher_trades', 'Learn from the teachers\' real trades', 'bool', 'CPTB\'s and PCBP\'s closed trades on their own Alpaca accounts become training examples'],
   ['use_cptb', 'Read CPTB', 'bool', 'Its predictions, track record and current model (read-only)'],
   ['use_pcbp', 'Read PCBP', 'bool', 'Its predictions and models (read-only)'],
   ['advisor_lookback', 'Track record window (predictions)', 'number', 'Graded predictions used to judge how each bot is doing lately'],
@@ -360,7 +360,7 @@ async function refreshAdvisors() {
   $('advVerdict').innerHTML = hist.length ? `Rows learned from: ${(v.rows_with_cptb || 0).toLocaleString()} with a CPTB opinion, ${(v.rows_with_pcbp || 0).toLocaleString()} with PCBP's. Each opinion is a prediction the bot really made at the time, read from its database.`
     : esc(v.note || 'Appears after the first training run with advisor data.');
   const sym = (s) => esc(s);
-  const says = (L, c, b) => L[`${b}_p`] == null ? `<span class="muted">${c[`${b}_follows`] ? 'no recent call' : `not followed by ${b.toUpperCase()}`}</span>`
+  const says = (L, c, b) => L[`${b}_p`] == null ? `<span class="muted">${!c[`${b}_follows`] ? `not followed by ${b.toUpperCase()}` : c.latest ? 'no recent call' : 'from the next candle'}</span>`
     : `${pct(L[`${b}_p`], 0)} win <span class="muted">· ${(+L[`${b}_age_h`]).toFixed(1)}h old${L.sources?.[b] === `${b}_model` ? ' · asked its model' : ''}</span>`;
   $('advCoins').innerHTML = '<tr><th>Coin</th><th>CPTB says</th><th>PCBP says</th><th>Agree?</th><th>Recorded</th></tr>' + Object.entries(a.coins).map(([s, c]) => {
     const L = (c.latest && c.latest.v === 2) ? c.latest : {...(c.latest || {}), pcbp_p: null};

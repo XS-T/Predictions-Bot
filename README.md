@@ -6,9 +6,11 @@ The **master model** and the **hub** for three self-learning crypto bots on Alpa
 |---|---|---|---|---|
 | **Predictions Bot** (this one) | XS-T/Predictions-Bot | 1h candles, 1-day horizon | Neural network + gradient-boosted trees | Master model, and the one dashboard for all three |
 | **CPTB** | [XS-T/CPTB](https://github.com/XS-T/CPTB) | 4h candles, 1-day horizon | Neural network + gradient-boosted trees | Teacher |
-| **PCBP** | [XS-T/PCBP](https://github.com/XS-T/PCBP) | 1-minute bars, 5-minute horizon | Online neural network | Teacher |
+| **PCBP** | Runs CPTB's code ([XS-T/CPTB](https://github.com/XS-T/CPTB)) with its own data | 4h candles, 1-day horizon (its own settings) | Neural network + gradient-boosted trees | Teacher, the senior bot: its history goes back to October |
 
-Every bot is self-learning, has **its own Alpaca account**, and learns from price history, from how its own predictions turned out, and from its own trades. This bot also learns from the other two: their opinions at every candle, their track records, and CPTB's real closed trades. The long-term goal is one model that has absorbed what all three know.
+Every bot is self-learning, has **its own Alpaca account**, and learns from price history, from how its own predictions turned out, and from its own trades. This bot also learns from the other two: their opinions at every candle, their track records, and both bots' real closed trades. The long-term goal is one model that has absorbed what all three know.
+
+**PCBP and CPTB are the same program** (the Crypto Bot), each with its own data, Alpaca account, key and settings. PCBP's data is the older bot's: its predictions, graded results and models (`bot.db`, `models/model_<number>.joblib`) carry on. The separate 1-minute PCBP program (XS-T/PCBP) isn't part of the stack any more.
 
 All three run as **one Docker stack**. This bot is the only container on Traefik and serves **one dashboard** that controls everything. CPTB and PCBP run headless on a private network. Deploying: [deploy/README.md](deploy/README.md).
 
@@ -25,8 +27,7 @@ One dashboard at `https://BOT_DOMAIN/` for all three bots.
 | Page | What it shows and controls |
 |---|---|
 | **Overview** | Every bot's equity, positions, model, mode and state (running, paused, locked until predictions prove accurate, kill switch), plus **"Is each bot's trading and learning working?"**: a live check per bot of fresh data, model trained and beating a coin flip, predictions being made and graded, confidence vs reality, the predictions gate, broker reachable, kill switch clear and recent errors. **Pause all** and **Kill all** are in the top bar. |
-| **Predictions Bot** and **CPTB** | The full set of tabs: Overview, Trades, Predictions, Learning, Checks, Settings, Logs (plus **Teachers** on the Predictions Bot). Start/pause, kill switch, close positions, settings, retrain, models, corrections and going live. The Predictions Bot's Overview also has a **Master model** section: its exam against both teachers per training run, stated vs actual win rate per day, graded predictions per day, progress on the predictions gate, and what all three bots say right now. |
-| **PCBP** | The same tabs: Overview (equity, latest decision per coin, accuracy, is it working, positions), Trades (every round trip rebuilt from its whole journal), Predictions (graded 5-minute calls and hit rates), Learning (each coin's neural network, unlock progress, migrations and backups), Settings (changed while it runs), Checks (vetoes, locks, hub changes) and Logs. Pause/resume (it keeps learning), kill switch and close positions. |
+| **Predictions Bot**, **CPTB** and **PCBP** | The full set of tabs: Overview, Trades, Predictions, Learning, Checks, Settings, Logs (plus **Teachers** on the Predictions Bot). Start/pause, kill switch, close positions, settings, retrain, models, corrections and going live. The Predictions Bot's Overview also has a **Master model** section: its exam against both teachers per training run, stated vs actual win rate per day, graded predictions per day, progress on the predictions gate, and what all three bots say right now. |
 | **Alerts** | Where alerts go and which ones: Discord webhook, email (SMTP), browser notifications. Pick the events and a minimum level, and press **Send a test alert**. |
 | **System** (admin) | Backups (schedule, history, downloads, **Back up now**), migration records, version and disk use. |
 | **Users** (admin) | Add admins and viewers, reset someone's 2FA, disable accounts. |
@@ -53,22 +54,19 @@ Every hour, for each coin, the other two bots' opinions are added to this bot's 
 | From | What it reads (read-only) | Inputs it gets |
 |---|---|---|
 | **CPTB** | Its database (every prediction, when it was made, and how it turned out) and its current champion model | CPTB's latest probability that a trade wins, how old that call is, and how often its recent graded predictions were right |
-| **PCBP** | Its per-coin model files. They're run on 1-minute candles this bot downloads from Alpaca, rebuilding PCBP's 52 inputs and predictions exactly (tested against output from PCBP's own code) | PCBP's latest predicted return, the average and direction of its last hour of predictions, and how often its direction was right over the past day |
+| **PCBP** | The same as CPTB: its database and champion model | The same three inputs, from PCBP's own predictions |
 
-It also gets whether the two agree. From those plus its own inputs, the model learns when each bot is worth listening to, for example trusting PCBP more on days its short-term calls have been landing.
+It also gets whether the two agree. From those plus its own inputs, the model learns when each bot is worth listening to, for example trusting PCBP more while its recent calls have been landing.
 
 **No looking into the future:**
-- **CPTB:** its opinion at any moment is the latest prediction it had actually *made* by then. A prediction CPTB recorded late (say, catching up after a restart) only counts from when it was recorded. Asking CPTB's model directly happens only for live decisions it hasn't made a call on, never for history.
-- **PCBP:** its view is rebuilt only from candles that had closed by then.
+- A teacher's opinion at any moment is the latest prediction it had actually *made* by then. A prediction recorded late (say, catching up after a restart) only counts from when it was recorded. Asking a teacher's model directly happens only for live decisions it hasn't made a call on, never for history.
 - **Live recording:** every hour, what both bots said is saved, and later training uses those saved values instead of rebuilding them.
 
-**What to expect early on.** PCBP's view is replayed for the last 90 days (Settings → **Short-candle history for PCBP**), using its *current* weights, and CPTB's only exists for as long as CPTB has been predicting. So the teacher part of the training data starts small and grows every hour all three bots run.
+**What to expect early on.** PCBP's predictions go back to October, so the master learns from them from its first training run. CPTB's only exist for as long as CPTB has been predicting, so its part starts small and grows every 4 hours.
 
-### CPTB's real trades as lessons
+### Their real trades as lessons
 
-CPTB's closed trades become training examples: each one gets the market as this bot saw it when CPTB bought, labelled by what the trade really earned after CPTB's own fills and fees. They count 2× (paper) or 4× (live) a normal candle. Like this bot's own trades, they only teach once this bot's predictions gate is open. Settings → **Learn from CPTB's real trades** turns them off.
-
-PCBP's trades last minutes, not this bot's 1-day horizon, so they appear on the results table but aren't used as lessons. PCBP learns from them itself.
+Both teachers' closed trades become training examples: each one gets the market as this bot saw it when the teacher bought, labelled by what the trade really earned after that bot's own fills and fees. They count 2× (paper) or 4× (live) a normal candle. Like this bot's own trades, they only teach once this bot's predictions gate is open. Settings → **Learn from the teachers' real trades** turns them off.
 
 ### Does it help? Measured every training run
 
@@ -76,7 +74,7 @@ PCBP's trades last minutes, not this bot's 1-day horizon, so they appear on the 
 - **The exam:** on unseen data, graded on this bot's own definition of a win, it compares the master on its own, the master with the teachers' inputs, and each teacher alone (each only on the hours it had an opinion).
 - **Graduation:** when the master on its own beats both teachers by 0.005 AUC or more, 3 training runs in a row, it has learned what they know and could trade without them. The teachers keep running and teaching either way.
 
-The **Teachers** tab shows the exam per model version, the graduation streak, the with/without comparison, and all three bots' real trades over the last 30 days. Early on it will say "not enough data": CPTB is only judged on predictions made after the master's last training.
+The **Teachers** tab shows the exam per model version, the graduation streak, the with/without comparison, and all three bots' real trades over the last 30 days. Early on it may say "not enough data" for CPTB: a teacher is only judged on unseen hours it had an opinion on.
 
 ---
 
@@ -89,8 +87,6 @@ The **Teachers** tab shows the exam per model version, the graduation streak, th
 2. Double-click `run.bat`. The first run creates `.venv`, installs packages, creates `.env` and opens it.
 3. Set `ADMIN_PASSWORD` and this bot's Alpaca paper keys in `.env`. To learn from and control the other two, also set `CPTB_DATA_DIR` and `PCBP_DATA_DIR` to their `data` folders, and `CPTB_URL`/`CPTB_TOKEN` and `PCBP_URL`/`PCBP_TOKEN` to their APIs.
 4. Run `run.bat` again. The dashboard opens at http://127.0.0.1:8002; sign in and set up 2FA.
-
-**PCBP's candle size and horizon** aren't stored in its files. If you changed `bar_interval` or `horizon_bars` in PCBP's `config.yaml`, set `PCBP_BAR_INTERVAL` / `PCBP_HORIZON_BARS` to match (defaults `1Min` / `5`).
 
 **Upgrading:** keep your `data` folder. The database adds any missing columns on start and keeps every row; existing hub accounts become admins and are asked to set up 2FA at their next sign-in.
 
@@ -110,8 +106,8 @@ This bot's engine is CPTB's, with the hub and the teachers added. The difference
 
 At every 1h candle close (or 4h, if you change the timeframe), the bot:
 
-1. **Pulls fresh market data** from Alpaca: hourly bars (it keeps every one Alpaca has and builds 4h and daily bars from them) and 1-minute bars (5m and 15m are built from those, and PCBP's view runs on them).
-2. **Reads the teachers:** CPTB's latest prediction and PCBP's rebuilt view, recorded for later training.
+1. **Pulls fresh market data** from Alpaca: hourly bars (it keeps every one Alpaca has and builds 4h and daily bars from them) and 1-minute bars (5m and 15m are built from those).
+2. **Reads the teachers:** CPTB's and PCBP's latest predictions, recorded for later training.
 3. **Runs its reality checks.** If any fails, it abstains.
 4. **Predicts**, for each coin, the probability that a trade bought now makes money after fees, spread and a small safety margin, within the horizon.
 5. **Grades its old predictions** whose horizon has passed, as the trade it would really have taken.
@@ -251,7 +247,6 @@ app/backups.py          Daily backups and restore CLI
 app/migrate_volumes.py  One-time copy of the bots' old volumes into the stack (originals untouched)
 app/advisors.py         CPTB + PCBP opinions as hourly inputs, live recording, with/without test
 app/teachers.py         CPTB's trades as lessons, the exam, graduation, Teachers tab data
-app/pcbp_compat.py      PCBP's model format and its 52 inputs, rebuilt exactly
 app/alpaca_client.py    Alpaca trading + crypto market-data REST client
 app/market_data.py      Hourly bar sync and storage, 4h/1d resampling, latest quotes
 app/minutes.py          All 1-minute history: background, resumable download
@@ -272,7 +267,7 @@ app/static/             The dashboard
 
 `pip install -r requirements-dev.txt && pytest`. They also run before every image build.
 - **Hub:** logins, CSRF, 2FA, roles, users, audit, alerts, backups and restore, connectors to CPTB and PCBP.
-- **Teachers:** reading CPTB without lookahead, rebuilding PCBP's predictions exactly (against fixtures made by PCBP's own code, neural and multi-timeframe), CPTB trades as lessons, the exam and graduation.
+- **Teachers:** reading both teachers' predictions and trades without lookahead, from older and newer databases, CPTB trades as lessons, the exam and graduation.
 - **Trading:** against a strict fake Alpaca: round trips with real fees and slippage, spending limits, kill switch, the trading lockout.
 - **Learning:** trade-outcome rules, finding a real pattern on unseen data, not inventing one in noise, the full pipeline, the predictions gate, and the multi-timeframe view.
 
