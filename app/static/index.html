@@ -222,7 +222,7 @@
   <!-- ADVISORS: learning from CPTB and PCBP -->
   <section class="tab" id="tab-advisors">
     <div class="card" id="masterCard"><div class="row between"><h3>The master model: learning from its teachers</h3><span id="gradBadge"></span></div>
-      <p class="muted small" style="margin:0 0 10px">CPTB and PCBP keep running and learning on their own Alpaca accounts. This bot learns from their opinions at every candle, their track records, and CPTB's real closed trades. Every training run holds an exam on unseen data, graded on this bot's own definition of a win: the master on its own, the master with their inputs, and each teacher alone, each only on the hours it had an opinion. The master <b>graduates</b> when it beats both teachers on its own several runs in a row; the teachers keep teaching either way.</p>
+      <p class="muted small" style="margin:0 0 10px">CPTB and PCBP keep running and learning on their own Alpaca accounts. This bot learns from their opinions at every candle, their track records, and both bots' real closed trades. Every training run holds an exam on unseen data, graded on this bot's own definition of a win: the master on its own, the master with their inputs, and each teacher alone, each only on the hours it had an opinion. The master <b>graduates</b> when it beats both teachers on its own several runs in a row; the teachers keep teaching either way.</p>
       <div class="grid halves">
         <div><div class="muted small" style="margin-bottom:4px">Exam AUC per training run (higher = better; 0.5 = coin flip)</div><div class="chart-box" style="height:240px"><canvas id="examChart"></canvas></div></div>
         <div><div class="tbl"><table id="examTbl"></table></div><p class="muted small" id="examNote"></p></div>
@@ -236,7 +236,7 @@
       <div class="chart-box" style="height:240px"><canvas id="advChart"></canvas></div>
       <div id="advVerdict" class="muted" style="font-size:12px;margin-top:8px"></div></div>
     <div class="card" style="margin-top:14px"><h3>What they're saying now</h3>
-      <p class="muted" style="font-size:12px;margin:0 0 10px">Recorded at every hourly decision. <b>CPTB</b>: its latest probability that a trade wins and how old that call is. <b>PCBP</b>: the average of its last hour of short-term predictions, how many pointed up, and how often its direction was right over the past day.</p>
+      <p class="muted" style="font-size:12px;margin:0 0 10px">Recorded at every hourly decision. For each teacher: its latest probability that a trade wins and how old that call is, read from its own database.</p>
       <div class="tbl"><table id="advCoins"></table></div></div>
     <div class="card" style="margin-top:14px"><h3>CPTB (crypto bot)</h3><div id="advCptb"></div></div>
     <div class="card" style="margin-top:14px"><h3>PCBP</h3><div id="advPcbp"></div></div>
@@ -276,127 +276,6 @@
       <button class="btn" id="logRefresh">Refresh</button></div>
       <div class="log" id="log"></div></div>
   </section>
-  </section>
-
-  <!-- ======================= PCBP ======================= -->
-  <section class="view" id="view-pcbp">
-    <div class="wsbar">
-      <div class="brand"><span class="dot" id="pDot"></span>PCBP</div>
-      <span class="badge paper" id="pMode">PAPER</span>
-      <span class="badge kill" id="pKillBadge" hidden>KILL SWITCH ON</span>
-      <span class="badge" id="pPausedBadge" hidden>PAUSED</span>
-      <nav id="pnav">
-        <button data-ptab="overview" class="active">Overview</button>
-        <button data-ptab="trades">Trades</button>
-        <button data-ptab="predictions">Predictions</button>
-        <button data-ptab="learning">Learning</button>
-        <button data-ptab="settings">Settings</button>
-        <button data-ptab="checks">Checks</button>
-        <button data-ptab="logs">Logs</button>
-      </nav>
-      <div class="spacer"></div>
-      <button class="btn" id="pPauseBtn">Pause trading</button>
-      <button class="btn danger" id="pKillBtn">Kill switch</button>
-    </div>
-    <div id="pDown" class="note bad" hidden></div>
-    <div id="pStrip" class="status-strip"><span id="pStripText">Connecting…</span></div>
-    <div id="pOffline" class="note" style="margin-bottom:14px" hidden>PCBP is running on its offline simulator (no Alpaca keys), so it is learning from simulated prices, not the market.</div>
-
-    <!-- OVERVIEW -->
-    <section class="ptab active" id="ptab-overview">
-      <p class="muted small" id="pInfo" style="margin:0 0 12px"></p>
-      <div class="grid kpis" id="pKpis"></div>
-      <div class="grid two" style="margin-top:14px">
-        <div class="card"><h3>Equity (PCBP's account)</h3><div class="chart-box"><canvas id="pEqChart"></canvas></div>
-          <p class="muted small" id="pEqNote" style="margin:8px 0 0"></p></div>
-        <div class="card"><h3>Direction accuracy over time (rolling, per coin)</h3><div class="chart-box"><canvas id="pAccChart"></canvas></div>
-          <p class="muted small" id="pAccNote" style="margin:8px 0 0"></p></div>
-      </div>
-      <div class="grid two" style="margin-top:14px">
-        <div class="card"><h3>Latest decisions</h3><div class="tbl"><table id="pDecTbl"></table></div></div>
-        <div class="card"><h3>Is it working?</h3><div id="pChecks"></div></div>
-      </div>
-      <div class="card" style="margin-top:14px"><div class="row between"><h3>Positions (PCBP's account)</h3>
-        <button class="btn danger" id="pCloseAll">Close all</button></div><div class="tbl"><table id="pPos2"></table></div></div>
-    </section>
-
-    <!-- TRADES -->
-    <section class="ptab" id="ptab-trades">
-      <div class="grid kpis" id="pTradeKpis"></div>
-      <div class="grid two" style="margin-top:14px">
-        <div class="card"><h3>Cumulative P&amp;L of closed trades</h3><div class="chart-box"><canvas id="pPnlChart"></canvas></div></div>
-        <div class="card"><h3>By coin</h3><div class="tbl"><table id="pSymTbl"></table></div>
-          <h3 style="margin-top:16px">Open (bought, not yet sold)</h3><div class="tbl"><table id="pOpenTbl"></table></div></div>
-      </div>
-      <div class="card" style="margin-top:14px"><h3>Round trips</h3><div class="tbl"><table id="pTripTbl"></table></div>
-        <p class="muted small" id="pTripNote" style="margin:8px 0 0"></p></div>
-    </section>
-
-    <!-- PREDICTIONS -->
-    <section class="ptab" id="ptab-predictions">
-      <div class="row" style="margin-bottom:12px"><label class="muted small" for="pPredSym">Coin</label>
-        <select id="pPredSym" class="btn ro"><option value="">All coins</option></select></div>
-      <div class="grid kpis" id="pPredKpis"></div>
-      <div class="grid two" style="margin-top:14px">
-        <div class="card"><h3>Direction right, per hour</h3><div class="chart-box"><canvas id="pHourChart"></canvas></div>
-          <p class="muted small" style="margin:8px 0 0">50% = coin flip.</p></div>
-        <div class="card"><h3>Are bigger predicted moves right more often?</h3><div class="chart-box"><canvas id="pSizeChart"></canvas></div>
-          <p class="muted small" style="margin:8px 0 0">Predictions split into five equal groups by the size of the predicted move, smallest to largest.</p></div>
-      </div>
-      <div class="grid halves" style="margin-top:14px">
-        <div class="card"><h3>Graded predictions</h3><div class="tbl" style="max-height:520px;overflow:auto"><table id="pPredTbl"></table></div></div>
-        <div class="card"><h3>Waiting to be graded</h3><div class="tbl" style="max-height:520px;overflow:auto"><table id="pPendTbl"></table></div></div>
-      </div>
-    </section>
-
-    <!-- LEARNING -->
-    <section class="ptab" id="ptab-learning">
-      <div id="pModelCards" class="grid halves"></div>
-      <div class="card" style="margin-top:14px"><h3>Direction accuracy over time (rolling, per coin)</h3>
-        <div class="chart-box" style="height:260px"><canvas id="pAccChart2"></canvas></div></div>
-      <div class="grid halves" style="margin-top:14px">
-        <div class="card"><h3>Model migrations</h3><div class="tbl"><table id="pMigTbl"></table></div></div>
-        <div class="card"><h3>Backups of earlier models</h3><div class="tbl" style="max-height:360px;overflow:auto"><table id="pBakTbl"></table></div></div>
-      </div>
-    </section>
-
-    <!-- SETTINGS -->
-    <section class="ptab" id="ptab-settings">
-      <div class="card"><div class="row between"><h3>Settings PCBP applies while it runs</h3>
-        <span class="row"><button class="btn primary" id="pSetSave">Save changes</button></span></div>
-        <p class="muted small" style="margin:0 0 10px">Changes apply on PCBP's next bar and are kept across restarts. Blank = PCBP's config.yaml value.</p>
-        <div id="pSetForm"></div><p class="small" id="pSetMsg" style="margin:10px 0 0"></p></div>
-      <div class="card" style="margin-top:14px"><h3>Fixed settings (config.yaml + restart)</h3>
-        <p class="muted small" style="margin:0 0 10px">These reshape PCBP's models or its market feed, so they're changed in its config.yaml and take effect after a restart.</p>
-        <div class="tbl"><table id="pFixedTbl"></table></div></div>
-    </section>
-
-    <!-- CHECKS -->
-    <section class="ptab" id="ptab-checks">
-      <div class="grid two">
-        <div class="card"><h3>Is it working?</h3><div id="pChecks2"></div></div>
-        <div class="card"><h3>Vetoed trades, last 24 hours</h3><div id="pVetoSum"></div><div class="tbl"><table id="pVetoTbl"></table></div></div>
-      </div>
-      <div class="grid two" style="margin-top:14px">
-        <div class="card"><h3>Trading locks and unlocks</h3><div class="tbl" style="max-height:360px;overflow:auto"><table id="pLockTbl"></table></div></div>
-        <div class="card"><h3>Changes from the hub</h3><div class="tbl" style="max-height:360px;overflow:auto"><table id="pCtlTbl"></table></div></div>
-      </div>
-      <div class="grid two" style="margin-top:14px">
-        <div class="card"><h3>Recent vetoes</h3><div class="tbl" style="max-height:360px;overflow:auto"><table id="pVetoRecent"></table></div></div>
-        <div class="card"><h3>Bad bars and loop errors</h3><div class="tbl" style="max-height:360px;overflow:auto"><table id="pBadTbl"></table></div></div>
-      </div>
-    </section>
-
-    <!-- LOGS -->
-    <section class="ptab" id="ptab-logs">
-      <div class="card"><div class="row between"><h3>Journal</h3>
-        <span class="row"><select id="pJType" class="btn ro"><option value="">Everything</option><option value="trade,trade_lesson">Trades</option>
-          <option value="veto">Vetoes</option><option value="trading_locked,trading_unlocked">Locks</option><option value="control,settings">Hub actions</option>
-          <option value="model_migrated">Migrations</option><option value="bad_bar">Bad bars</option><option value="glm_advice">GLM</option></select>
-          <input id="pJq" class="ro" placeholder="Search" style="width:160px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px">
-          <button class="btn ro" id="pJGo">Refresh</button></span></div>
-        <div class="tbl"><table id="pJournal"></table></div></div>
-    </section>
   </section>
 
   <!-- ======================= ALERTS ======================= -->

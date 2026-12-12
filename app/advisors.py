@@ -1,20 +1,20 @@
 """Advisors: what the other two bots think, turned into inputs this bot learns from.
 
-* CPTB (github.com/XS-T/CPTB): every prediction it makes is stored in its database with the time it was made
-  and, later, how it turned out. We read that database READ-ONLY. Its opinion at any moment is the latest
-  prediction it had actually made by then, so history is honest: nothing CPTB "knows now" leaks into the past.
-  If CPTB isn't predicting (stopped, or a coin it doesn't follow), its current champion model is loaded from its
-  models folder and asked directly, for live decisions only.
-* PCBP (github.com/XS-T/PCBP): its per-coin online models are loaded READ-ONLY and run on short candles
-  (PCBP's own candle size, 1 minute by default) that this bot downloads from Alpaca, reproducing PCBP's
-  predictions exactly. Each hour is summarised: its latest call, the average and direction of the last hour of
-  calls, and how often it has been right over the past day.
+CPTB (github.com/XS-T/CPTB) and PCBP both run the Crypto Bot code, each on its own Alpaca account with its own
+history and models (PCBP carries on the bot that ran from October 2026). They're read the same way:
 
-Both bots' recent track records are inputs too, so this bot can learn when to trust each of them. Live signals are
-recorded every hour (AdvisorSignal) and training prefers those recordings over replays.
+* every prediction a bot makes is stored in its database with the time it was made and, later, how it turned out.
+  The database is read READ-ONLY. A bot's opinion at any moment is the latest prediction it had actually made by
+  then, so history is honest: nothing it "knows now" leaks into the past;
+* if a bot isn't predicting a coin right now, its current champion model is loaded from its models folder and
+  asked directly, for live decisions only;
+* each bot's recent track record is an input too, so this bot can learn when to trust which of them.
+
+Live signals are recorded every hour (AdvisorSignal) and training prefers those recordings over replays.
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -27,43 +27,45 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from . import config
-from . import pcbp_compat as pc
 from .db import AdvisorSignal, MinuteCandle, now, session
 from .features import FEATURES
+
+TEACHERS = ("cptb", "pcbp")
+LABEL = {"cptb": "CPTB", "pcbp": "PCBP"}
+
+
+def teacher_dir(bot: str) -> Path:
+    return Path(config.CPTB_DATA_DIR if bot == "cptb" else config.PCBP_DATA_DIR)
+
 
 ADVISOR_FEATURES = [
     "cptb_p",        # CPTB's latest probability that a trade wins (its raw model output)
     "cptb_age_h",    # how old that prediction is, in hours
     "cptb_acc",      # how often CPTB's recent graded predictions were right
     "has_cptb",      # 1 when a CPTB opinion was available
-    "pcbp_last",     # PCBP's latest predicted return (over its own short horizon)
-    "pcbp_mean60",   # average of PCBP's predictions over the last hour
-    "pcbp_up60",     # share of the last hour's PCBP predictions that were "up"
-    "pcbp_hit24",    # how often PCBP's direction was right over the past 24 hours
-    "has_pcbp",      # 1 when a PCBP opinion was available
+    "pcbp_p",        # the same four for PCBP
+    "pcbp_age_h",
+    "pcbp_acc",
+    "has_pcbp",
     "agree",         # +1 both lean the same way, -1 they disagree, 0 unknown
 ]
 ALL_FEATURES = FEATURES + ADVISOR_FEATURES
-PCBP_SECONDS = {"1Min": 60, "5Min": 300, "15Min": 900, "1Hour": 3600}
+RECORD_VERSION = 2   # 1 = PCBP was the 1-minute program (pcbp_last, pcbp_mean60, ...): its recorded values don't apply
 
 status: dict = {"cptb": {}, "pcbp": {}, "minutes": {}}
 _lock = threading.Lock()
 _cache: dict = {}
 
 
-def pcbp_bar_seconds() -> int:
-    return PCBP_SECONDS.get(config.PCBP_BAR_INTERVAL, 60)
+# ================================================================ a teacher's database and models (read-only)
 
-
-# ================================================================ CPTB (read-only database + models)
-
-def _cptb_connect() -> sqlite3.Connection:
-    """Open CPTB's SQLite database without ever writing to it. While CPTB runs (WAL files present) a plain
-    read-only connection sees its live data; when CPTB is stopped cleanly the database is complete and
-    unchanging, so it is opened immutable (no lock files needed on a read-only mount)."""
-    p = config.CPTB_DATA_DIR / "bot.db"
+def connect(bot: str) -> sqlite3.Connection:
+    """Open a teacher's SQLite database without ever writing to it. While it runs (WAL files present) a plain
+    read-only connection sees its live data; when it is stopped cleanly the database is complete and unchanging,
+    so it is opened immutable (no lock files needed on a read-only mount)."""
+    p = teacher_dir(bot) / "bot.db"
     if not p.exists():
-        raise FileNotFoundError(f"CPTB database not found at {p}")
+        raise FileNotFoundError(f"{LABEL[bot]} database not found at {p}")
     try:
         con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=10)
         con.execute("select 1 from sqlite_master limit 1").fetchone()
@@ -76,23 +78,32 @@ def _cptb_connect() -> sqlite3.Connection:
         return con
 
 
-def cptb_snapshot(max_age: float = 60.0) -> dict | None:
-    """CPTB's predictions and champion model, cached for a minute. None if CPTB can't be read."""
-    hit = _cache.get("cptb")
+def _cptb_connect() -> sqlite3.Connection:  # kept for callers that predate PCBP running the same code
+    return connect("cptb")
+
+
+def _columns(con, table: str) -> set[str]:
+    return {r[1] for r in con.execute(f"pragma table_info({table})")}
+
+
+def snapshot(bot: str, max_age: float = 60.0) -> dict | None:
+    """A teacher's predictions and champion model, cached for a minute. None if it can't be read."""
+    hit = _cache.get(bot)
     if hit and time.time() - hit["at"] < max_age:
         return hit["snap"]
     try:
-        con = _cptb_connect()
+        con = connect(bot)
         try:
-            preds = pd.read_sql_query(
-                "select id, symbol, timeframe, ts, created_at, price, prob_raw, prob, model_version, horizon, "
-                "resolve_ts, resolved, outcome, net_return, abstain_reason, excluded from predictions", con)
+            have = _columns(con, "predictions")  # an older database may lack the newer columns
+            want = ["id", "symbol", "timeframe", "ts", "created_at", "price", "prob_raw", "prob", "model_version",
+                    "horizon", "resolve_ts", "resolved", "outcome", "net_return", "abstain_reason", "excluded"]
+            cols = ", ".join(c if c in have else f"null as {c}" for c in want)
+            preds = pd.read_sql_query(f"select {cols} from predictions", con)
             champ = con.execute("select id, path, timeframe, horizon, metrics, created_at from models "
                                 "where status = 'champion' order by id desc limit 1").fetchone()
             settings = dict(con.execute("select key, value from settings").fetchall())
         finally:
             con.close()
-        import json
         champion = None
         if champ:
             metrics = json.loads(champ[4]) if champ[4] else {}
@@ -107,24 +118,30 @@ def cptb_snapshot(max_age: float = 60.0) -> dict | None:
                 return default
         snap = {"preds": preds, "champion": champion, "timeframe": setting("timeframe", "4h"),
                 "symbols": setting("symbols", []), "mode": setting("mode", "paper")}
-        status["cptb"] = {"ok": True, "read_at": now(), "predictions": int(len(preds)),
-                          "last_prediction": int(preds["ts"].max()) if len(preds) else None,
-                          "champion": champion, "timeframe": snap["timeframe"], "symbols": snap["symbols"],
-                          "path": str(config.CPTB_DATA_DIR)}
-    except Exception as e:  # missing mount, permissions, schema change: this bot keeps working without CPTB
+        graded = preds[(preds["resolved"].fillna(0).astype(int) == 1) & preds["outcome"].notna()]
+        status[bot] = {"ok": True, "read_at": now(), "predictions": int(len(preds)), "graded": int(len(graded)),
+                       "first_prediction": int(preds["ts"].min()) if len(preds) else None,
+                       "last_prediction": int(preds["ts"].max()) if len(preds) else None,
+                       "champion": champion, "timeframe": snap["timeframe"], "symbols": snap["symbols"],
+                       "path": str(teacher_dir(bot))}
+    except Exception as e:  # missing mount, permissions, schema change: this bot keeps working without it
         snap = None
-        status["cptb"] = {"ok": False, "error": f"{type(e).__name__}: {e}", "read_at": now(),
-                          "path": str(config.CPTB_DATA_DIR)}
-    _cache["cptb"] = {"at": time.time(), "snap": snap}
+        status[bot] = {"ok": False, "error": f"{type(e).__name__}: {e}", "read_at": now(), "path": str(teacher_dir(bot))}
+    _cache[bot] = {"at": time.time(), "snap": snap}
     return snap
+
+
+def cptb_snapshot(max_age: float = 60.0) -> dict | None:
+    return snapshot("cptb", max_age)
 
 
 def _tf_hours(tf: str) -> int:
     return 4 if tf == "4h" else 1
 
 
-def cptb_features(sym: str, T: np.ndarray, snap: dict | None, lookback: int) -> pd.DataFrame:
-    out = pd.DataFrame({"cptb_p": np.nan, "cptb_age_h": np.nan, "cptb_acc": np.nan, "has_cptb": 0.0}, index=range(len(T)))
+def teacher_features(bot: str, sym: str, T: np.ndarray, snap: dict | None, lookback: int) -> pd.DataFrame:
+    p_, age_, acc_, has_ = f"{bot}_p", f"{bot}_age_h", f"{bot}_acc", f"has_{bot}"
+    out = pd.DataFrame({p_: np.nan, age_: np.nan, acc_: np.nan, has_: 0.0}, index=range(len(T)))
     if snap is None or not len(snap["preds"]):
         return out
     P = snap["preds"]
@@ -140,10 +157,10 @@ def cptb_features(sym: str, T: np.ndarray, snap: dict | None, lookback: int) -> 
         age = (T - avail[ii]) / 3600.0
         stale = 2 * _tf_hours(str(mine["timeframe"].iloc[-1] or snap["timeframe"])) + 1
         ok &= age <= stale
-        out.loc[ok, "cptb_p"] = mine["p"].to_numpy(float)[ii][ok]
-        out.loc[ok, "cptb_age_h"] = age[ok]
-        out.loc[ok, "has_cptb"] = 1.0
-    # track record (all coins): was CPTB right about win / no win, counted once each outcome was known
+        out.loc[ok, p_] = mine["p"].to_numpy(float)[ii][ok]
+        out.loc[ok, age_] = age[ok]
+        out.loc[ok, has_] = 1.0
+    # track record (all coins): was it right about win / no win, counted once each outcome was known
     R = P[(P["resolved"].fillna(0).astype(int) == 1) & P["outcome"].notna()].copy()
     if len(R):
         tfh = R["timeframe"].map(lambda t: _tf_hours(str(t))).fillna(4)
@@ -154,37 +171,41 @@ def cptb_features(sym: str, T: np.ndarray, snap: dict | None, lookback: int) -> 
         k = np.searchsorted(R["known"].to_numpy(float), T, side="right")
         lo = np.maximum(k - lookback, 0)
         n = k - lo
-        acc = np.where(n >= 10, (cum[k] - cum[lo]) / np.maximum(n, 1), np.nan)
-        out["cptb_acc"] = acc
+        out[acc_] = np.where(n >= 10, (cum[k] - cum[lo]) / np.maximum(n, 1), np.nan)
     return out
 
 
-def _cptb_model(snap: dict):
-    """CPTB's champion model, loaded from its (read-only) models folder. Cached by file and modification time."""
+def cptb_features(sym: str, T: np.ndarray, snap: dict | None, lookback: int) -> pd.DataFrame:
+    return teacher_features("cptb", sym, T, snap, lookback)
+
+
+def _model(bot: str, snap: dict):
+    """A teacher's champion model, loaded from its (read-only) models folder. Cached by file and modification time."""
     ch = snap.get("champion") if snap else None
     if not ch or not ch.get("path"):
         return None, None
-    path = config.CPTB_DATA_DIR / "models" / Path(str(ch["path"]).replace("\\", "/")).name
+    path = teacher_dir(bot) / "models" / Path(str(ch["path"]).replace("\\", "/")).name
     try:
         key = (str(path), os.path.getmtime(path))
     except OSError:
         return None, ch
-    if _cache.get("cptb_model_key") != key:
+    if _cache.get(f"{bot}_model_key") != key:
         import joblib
         try:
-            _cache["cptb_model"] = joblib.load(path)
-            _cache["cptb_model_key"] = key
-        except Exception as e:  # a CPTB model saved by a newer, incompatible version: fall back to its database
-            status["cptb"]["model_error"] = f"{type(e).__name__}: {e}"
-            _cache["cptb_model"], _cache["cptb_model_key"] = None, key
-    return _cache.get("cptb_model"), ch
+            _cache[f"{bot}_model"] = joblib.load(path)
+            _cache[f"{bot}_model_key"] = key
+        except Exception as e:  # saved by a newer, incompatible version: fall back to its database
+            status[bot]["model_error"] = f"{type(e).__name__}: {e}"
+            _cache[f"{bot}_model"], _cache[f"{bot}_model_key"] = None, key
+    return _cache.get(f"{bot}_model"), ch
 
 
-def cptb_live(sym: str, T: int, snap: dict | None) -> float | None:
-    """Ask CPTB's champion model directly about the candle that just closed (live only, never for history)."""
-    from .market_data import BENCH, load_candles, tf_seconds
+def live_opinion(bot: str, sym: str, T: int, snap: dict | None) -> float | None:
+    """Ask a teacher's champion model directly about the candle that just closed (live only, never for history)."""
     from .features import build_features
-    model, ch = _cptb_model(snap)
+    from .market_data import BENCH, load_candles, tf_seconds
+    from .models import model_X
+    model, ch = _model(bot, snap)
     if model is None:
         return None
     if ch.get("trained_until") and T <= int(ch["trained_until"]):
@@ -199,95 +220,15 @@ def cptb_live(sym: str, T: int, snap: dict | None) -> float | None:
         if not len(f):
             return None
         from .mtf import attach as attach_mtf
-        row = attach_mtf(f.iloc[-60:], sym, tf_seconds(tf)).iloc[[-1]]  # CPTB's models read every candle size too
-        return float(model.predict_proba(row)[:, 1][0])  # each model picks the inputs it was trained on
+        row = attach_mtf(f.iloc[-60:], sym, tf_seconds(tf)).iloc[[-1]]  # newer models read every candle size too
+        return float(model.predict_proba(model_X(model, row))[:, 1][0])  # each model gets the inputs it trained on
     except Exception as e:
-        status["cptb"]["model_error"] = f"{type(e).__name__}: {e}"
+        status[bot]["model_error"] = f"{type(e).__name__}: {e}"
         return None
 
 
-# ================================================================ PCBP (read-only models + short candles)
-
-def pcbp_models() -> dict[str, pc.PCBPModel]:
-    try:
-        models = pc.load_models(config.PCBP_DATA_DIR)
-        status["pcbp"] = {"ok": bool(models), "read_at": now(), "path": str(config.PCBP_DATA_DIR),
-                          "interval": config.PCBP_BAR_INTERVAL, "horizon_bars": config.PCBP_HORIZON_BARS,
-                          "models": {s: m.info for s, m in models.items()},
-                          **({} if models else {"error": "no readable PCBP models: " + pc.diagnose(config.PCBP_DATA_DIR)})}
-        return models
-    except Exception as e:
-        status["pcbp"] = {"ok": False, "error": f"{type(e).__name__}: {e}", "read_at": now(),
-                          "path": str(config.PCBP_DATA_DIR)}
-        return {}
-
-
-def sync_minutes(symbols: list[str], days: int, min_interval: float = 55.0) -> int:
-    """Kept for compatibility: the 1-minute store is now shared and kept in sync by app/minutes.py (all history,
-    for the multi-timeframe view). PCBP's view reads the last `pcbp_history_days` of it."""
-    return 0
-
-
-def load_minutes(sym: str) -> pd.DataFrame:
-    """PCBP's candles: the last `pcbp_history_days` of the shared 1-minute store, at PCBP's candle size."""
-    from . import minutes
-    from .db import get_setting
-    from .mtf import resample
-    days = int(get_setting("pcbp_history_days", 90) or 90)
-    m = minutes.load(sym, since=now() - days * 86400)
-    bar = pcbp_bar_seconds()
-    return m if bar == 60 else resample(m, bar, 60)
-
-
-def pcbp_replay(sym: str, model: pc.PCBPModel) -> pd.DataFrame:
-    """PCBP's prediction at every stored short candle (cached until new candles or a new model file)."""
-    bars = load_minutes(sym)
-    key = (sym, model.info["mtime"], len(bars), int(bars["ts"].iloc[-1]) if len(bars) else 0)
-    hit = _cache.get(("pcbp_replay", sym))
-    if hit and hit[0] == key:
-        return hit[1]
-    rep = pc.replay(model, bars, config.PCBP_HORIZON_BARS, pcbp_bar_seconds()) if len(bars) else pd.DataFrame(
-        columns=["ts", "pred", "actual", "known_at"])
-    _cache[("pcbp_replay", sym)] = (key, rep)
-    return rep
-
-
-def pcbp_features(sym: str, T: np.ndarray, model: pc.PCBPModel | None) -> pd.DataFrame:
-    out = pd.DataFrame({"pcbp_last": np.nan, "pcbp_mean60": np.nan, "pcbp_up60": np.nan, "pcbp_hit24": np.nan,
-                        "has_pcbp": 0.0}, index=range(len(T)))
-    if model is None:
-        return out
-    rep = pcbp_replay(sym, model)
-    if not len(rep):
-        return out
-    bar = pcbp_bar_seconds()
-    ts = rep["ts"].to_numpy(float)
-    pred = rep["pred"].to_numpy(float)
-    ok = np.isfinite(pred)
-    p0 = np.where(ok, pred, 0.0)
-    c_n, c_sum, c_up = (np.r_[0, np.cumsum(x)] for x in (ok.astype(float), p0, (ok & (pred > 0)).astype(float)))
-    lo = np.searchsorted(ts, T - 3600, side="left")
-    hi = np.searchsorted(ts, T - bar, side="right")  # candles fully closed by the decision time
-    n = c_n[hi] - c_n[lo]
-    has = n > 0
-    out.loc[has, "pcbp_mean60"] = ((c_sum[hi] - c_sum[lo]) / np.maximum(n, 1))[has]
-    out.loc[has, "pcbp_up60"] = ((c_up[hi] - c_up[lo]) / np.maximum(n, 1))[has]
-    last_i = np.clip(hi - 1, 0, None)
-    last_ok = has & (hi > 0) & ok[last_i]
-    out.loc[last_ok, "pcbp_last"] = pred[last_i][last_ok]
-    out.loc[has, "has_pcbp"] = 1.0
-    # track record: predictions from the past day whose outcome was known (its maturity candle had closed)
-    act = rep["actual"].to_numpy(float)
-    known = rep["known_at"].to_numpy(float) + bar
-    graded = ok & np.isfinite(act)
-    hit = (graded & ((pred > 0) == (act > 0))).astype(float)
-    g_n, g_hit = np.r_[0, np.cumsum(graded.astype(float))], np.r_[0, np.cumsum(hit)]
-    lo24 = np.searchsorted(ts, T - 86400, side="left")
-    hi_k = np.searchsorted(np.maximum.accumulate(np.where(np.isfinite(known), known, np.inf)), T, side="right")
-    hi_k = np.maximum(hi_k, lo24)
-    gn = g_n[hi_k] - g_n[lo24]
-    out["pcbp_hit24"] = np.where(gn >= 30, (g_hit[hi_k] - g_hit[lo24]) / np.maximum(gn, 1), np.nan)
-    return out
+def cptb_live(sym: str, T: int, snap: dict | None) -> float | None:
+    return live_opinion("cptb", sym, T, snap)
 
 
 # ================================================================ putting it together
@@ -296,38 +237,42 @@ def attach(f: pd.DataFrame, sym: str, tfs: int, st: dict, live: bool = False) ->
     """Add the advisor inputs to a feature frame for one coin (rows = candles, `ts` = candle open time)."""
     f = f.copy()
     T = (f["ts"].to_numpy(float) + tfs)
+    snaps = {}
     with _lock:
-        snap = cptb_snapshot() if st.get("use_cptb", True) else None
-        c = cptb_features(sym, T, snap, int(st.get("advisor_lookback", 50)))
-        models = pcbp_models() if st.get("use_pcbp", True) else {}
-        p = pcbp_features(sym, T, models.get(sym))
-    for col in c.columns:
-        f[col] = c[col].to_numpy()
-    for col in p.columns:
-        f[col] = p[col].to_numpy()
-    f["source_cptb"] = np.where(f["has_cptb"] > 0, "cptb_db", "")
-    f["source_pcbp"] = np.where(f["has_pcbp"] > 0, "pcbp_replay", "")
-    if live and len(f) and st.get("use_cptb", True) and not f["has_cptb"].iloc[-1]:
-        v = cptb_live(sym, int(T[-1]), snap)
-        if v is not None:
-            f.loc[f.index[-1], ["cptb_p", "cptb_age_h", "has_cptb"]] = [v, 0.0, 1.0]
-            f.loc[f.index[-1], "source_cptb"] = "cptb_model"
+        for bot in TEACHERS:
+            snaps[bot] = snapshot(bot) if st.get(f"use_{bot}", True) else None
+            c = teacher_features(bot, sym, T, snaps[bot], int(st.get("advisor_lookback", 50)))
+            for col in c.columns:
+                f[col] = c[col].to_numpy()
+            f[f"source_{bot}"] = np.where(f[f"has_{bot}"] > 0, f"{bot}_db", "")
+    if live and len(f):
+        for bot in TEACHERS:
+            if st.get(f"use_{bot}", True) and not f[f"has_{bot}"].iloc[-1]:
+                v = live_opinion(bot, sym, int(T[-1]), snaps[bot])
+                if v is not None:
+                    f.loc[f.index[-1], [f"{bot}_p", f"{bot}_age_h", f"has_{bot}"]] = [v, 0.0, 1.0]
+                    f.loc[f.index[-1], f"source_{bot}"] = f"{bot}_model"
     if not live:  # prefer what was actually recorded live at the time over a replay
         with session() as s:
             rec = s.execute(select(AdvisorSignal.ts, AdvisorSignal.values, AdvisorSignal.sources)
                             .where(AdvisorSignal.symbol == sym)).all()
         if rec:
             by_ts = {int(r[0]): (r[1] or {}, r[2] or {}) for r in rec}
-            idx = [i for i, t in zip(f.index, T.astype(int)) if t in by_ts]
-            for i in idx:
-                vals, srcs = by_ts[int(f.at[i, "ts"] + tfs)]
-                for k in ADVISOR_FEATURES[:-1]:
-                    if k in vals:
-                        f.at[i, k] = np.nan if vals[k] is None else vals[k]
-                f.at[i, "source_cptb"] = srcs.get("cptb", f.at[i, "source_cptb"])
-                f.at[i, "source_pcbp"] = "pcbp_live" if f.at[i, "has_pcbp"] else ""
+            for i, t in zip(f.index, T.astype(int)):
+                if t not in by_ts:
+                    continue
+                vals, srcs = by_ts[t]
+                current = vals.get("v") == RECORD_VERSION
+                for bot in TEACHERS:
+                    if bot == "pcbp" and not current:
+                        continue  # recorded when PCBP was the 1-minute program: not the same opinion
+                    for k in (f"{bot}_p", f"{bot}_age_h", f"{bot}_acc", f"has_{bot}"):
+                        if k in vals:
+                            f.at[i, k] = np.nan if vals[k] is None else vals[k]
+                    if srcs.get(bot):
+                        f.at[i, f"source_{bot}"] = srcs[bot]
     sc = np.sign(f["cptb_p"].to_numpy(float) - 0.5)
-    sp = np.sign(f["pcbp_mean60"].to_numpy(float))
+    sp = np.sign(f["pcbp_p"].to_numpy(float) - 0.5)
     f["agree"] = np.nan_to_num(sc * sp, nan=0.0)
     return f
 
@@ -335,30 +280,31 @@ def attach(f: pd.DataFrame, sym: str, tfs: int, st: dict, live: bool = False) ->
 def record_live(sym: str, T: int, row: pd.Series):
     """Store what the advisors said at this decision, so later training uses the real live values."""
     vals = {k: (None if pd.isna(row.get(k)) else float(row.get(k))) for k in ADVISOR_FEATURES}
-    srcs = {"cptb": row.get("source_cptb") or "", "pcbp": "pcbp_live" if row.get("has_pcbp") else ""}
+    vals["v"] = RECORD_VERSION
+    srcs = {bot: row.get(f"source_{bot}") or "" for bot in TEACHERS}
     with session() as s:
         stmt = sqlite_insert(AdvisorSignal).values(symbol=sym, ts=int(T), values=vals, sources=srcs)
         s.execute(stmt.on_conflict_do_update(index_elements=["symbol", "ts"],
                                              set_={"values": stmt.excluded["values"], "sources": stmt.excluded["sources"]}))
 
 
+def sync_minutes(symbols: list[str], days: int, min_interval: float = 55.0) -> int:
+    """Kept for compatibility: the 1-minute store is kept in sync by app/minutes.py."""
+    return 0
+
+
 def report(st: dict) -> dict:
-    """Everything the dashboard's Advisors tab shows."""
-    snap = cptb_snapshot() if st.get("use_cptb", True) else None
-    models = pcbp_models() if st.get("use_pcbp", True) else {}
+    """Everything the dashboard's Teachers tab shows about where the opinions come from."""
+    snaps = {bot: (snapshot(bot) if st.get(f"use_{bot}", True) else None) for bot in TEACHERS}
     coins = {}
     for sym in st["symbols"]:
         with session() as s:
             n_min = s.scalar(select(func.count()).select_from(MinuteCandle).where(MinuteCandle.symbol == sym)) or 0
-            rng = s.execute(select(func.min(MinuteCandle.ts), func.max(MinuteCandle.ts))
-                            .where(MinuteCandle.symbol == sym)).first()
             last = s.scalars(select(AdvisorSignal).where(AdvisorSignal.symbol == sym)
                              .order_by(AdvisorSignal.ts.desc()).limit(1)).first()
             n_live = s.scalar(select(func.count()).select_from(AdvisorSignal).where(AdvisorSignal.symbol == sym)) or 0
-        coins[sym] = {"pcbp_model": sym in models, "cptb_follows": sym in ((snap or {}).get("symbols") or []),
-                      "short_candles": n_min, "short_from": rng[0] if rng else None, "short_to": rng[1] if rng else None,
-                      "live_signals": n_live, "latest": ({"ts": last.ts, **(last.values or {}), "sources": last.sources}
-                                                         if last else None)}
-    return {"cptb": {**status.get("cptb", {}), "enabled": bool(st.get("use_cptb", True))},
-            "pcbp": {**status.get("pcbp", {}), "enabled": bool(st.get("use_pcbp", True))},
+        coins[sym] = {**{f"{bot}_follows": sym in ((snaps[bot] or {}).get("symbols") or []) for bot in TEACHERS},
+                      "short_candles": n_min, "live_signals": n_live,
+                      "latest": ({"ts": last.ts, **(last.values or {}), "sources": last.sources} if last else None)}
+    return {**{bot: {**status.get(bot, {}), "enabled": bool(st.get(f"use_{bot}", True))} for bot in TEACHERS},
             "minutes": status.get("minutes", {}), "coins": coins, "features": ADVISOR_FEATURES}

@@ -1,4 +1,4 @@
-"""The master learns from its teachers: CPTB's real trades, PCBP's journal, the exam and graduation."""
+"""The master learns from its teachers: both bots' real trades and predictions, the exam and graduation."""
 import json
 import sqlite3
 
@@ -10,16 +10,38 @@ from app.advisors import ALL_FEATURES
 from app.features import FEATURES
 
 
-def _cptb_db(rows):
-    p = config.CPTB_DATA_DIR / "bot.db"
+TRADE_COLS = ("symbol, mode, qty, entry_price, exit_price, entry_ts, exit_ts, fees, pnl, pnl_pct, reason, excluded")
+
+
+def _teacher_db(bot, trades=(), preds=(), champion=None):
+    """A teacher's bot.db in the Crypto Bot's schema (CPTB and PCBP run the same code)."""
+    d = config.CPTB_DATA_DIR if bot == "cptb" else config.PCBP_DATA_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "bot.db"
     p.unlink(missing_ok=True)
     con = sqlite3.connect(p)
     con.execute("create table trades (id integer primary key, symbol text, mode text, qty real, entry_price real, "
                 "exit_price real, entry_ts integer, exit_ts integer, fees real, pnl real, pnl_pct real, reason text, excluded boolean)")
-    con.executemany("insert into trades (symbol, mode, qty, entry_price, exit_price, entry_ts, exit_ts, fees, pnl, pnl_pct, reason, excluded) "
-                    "values (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    con.execute("create table predictions (id integer primary key, symbol text, timeframe text, ts integer, created_at integer, "
+                "price real, prob_raw real, prob real, model_version integer, horizon integer, resolve_ts integer, "
+                "resolved boolean, outcome integer, net_return real)")  # older schema: no abstain_reason / excluded
+    con.execute("create table models (id integer primary key, path text, timeframe text, horizon integer, metrics text, "
+                "created_at integer, status text)")
+    con.execute("create table settings (key text primary key, value text)")
+    con.executemany(f"insert into trades ({TRADE_COLS}) values (?,?,?,?,?,?,?,?,?,?,?,?)", trades)
+    con.executemany("insert into predictions (symbol, timeframe, ts, created_at, price, prob_raw, prob, model_version, horizon, "
+                    "resolve_ts, resolved, outcome, net_return) values (?,?,?,?,?,?,?,?,?,?,?,?,?)", preds)
+    if champion:
+        con.execute("insert into models (id, path, timeframe, horizon, metrics, created_at, status) values (?,?,?,?,?,?, 'champion')",
+                    champion)
+    con.executemany("insert into settings values (?,?)", [("timeframe", json.dumps("4h")),
+                                                          ("symbols", json.dumps(["BTC/USD", "ETH/USD"]))])
     con.commit()
     con.close()
+
+
+def _cptb_db(rows):
+    _teacher_db("cptb", rows)
 
 
 def _frame(sym, start, n, tfs):
@@ -51,19 +73,46 @@ def test_cptb_trades_become_lessons_seen_through_the_masters_eyes():
     assert off.empty
 
 
-def test_pcbp_journal_pairs_into_round_trips_with_costs():
-    j = config.PCBP_DATA_DIR / "journal.jsonl"
-    ev = [{"ts": 100, "type": "trade", "symbol": "BTC/USD", "side": "buy", "qty": 0.01, "price": 100.0},
-          {"ts": 160, "type": "trade", "symbol": "BTC/USD", "side": "buy", "qty": 0.01, "price": 110.0},
-          {"ts": 200, "type": "veto", "symbol": "BTC/USD"},
-          {"ts": 400, "type": "trade", "symbol": "BTC/USD", "side": "sell", "qty": 0.02, "price": 115.5},
-          {"ts": 500, "type": "trade", "symbol": "ETH/USD", "side": "sell", "qty": 1, "price": 5}]  # nothing held
-    j.write_text("\n".join(json.dumps(e) for e in ev) + "\nnot json\n")
-    rt = teachers.pcbp_round_trips(0.003)
-    assert len(rt) == 1
-    r = rt.iloc[0]
-    assert abs(r["entry_price"] - 105.0) < 1e-9 and abs(r["pnl_pct"] - (0.1 - 0.006)) < 1e-9
-    assert r["entry_ts"] == 100 and r["fees_estimated"]
+def test_pcbp_trades_teach_too_like_cptbs():
+    tfs, t0 = 3600, 1_700_000_000
+    data = _frame("BTC/USD", t0, 200, tfs)
+    entry = t0 + 50 * tfs + 1800
+    _teacher_db("cptb", [("BTC/USD", "paper", 0.01, 60000, 61200, entry, entry + 86400, 1.0, 11.0, 0.018, "take profit", 0)])
+    _teacher_db("pcbp", [("BTC/USD", "paper", 0.01, 60000, 59000, entry, entry + 86400, 1.0, -11.0, -0.017, "stop", 0),
+                         ("BTC/USD", "live", 0.01, 60000, 61500, entry + 3600, entry + 90000, 1.0, 14.0, 0.023, "target", 0)])
+    rows, info = teachers.teacher_trade_samples(data, {"min_edge": 0.006}, tfs)
+    assert info["cptb_trades_seen"] == 1 and info["pcbp_trades_seen"] == 2
+    assert set(rows["source"]) == {"teacher_cptb_paper", "teacher_pcbp_paper", "teacher_pcbp_live"}
+    loss = rows[rows["source"] == "teacher_pcbp_paper"].iloc[0]
+    assert loss["y"] == 0.0 and loss["ts"] == t0 + 49 * tfs
+    r = teachers.results(days=100000)
+    assert r["bots"]["pcbp"]["n"] == 2 and r["bots"]["cptb"]["n"] == 1
+
+
+def test_both_teachers_opinions_are_read_from_their_own_predictions():
+    from app import advisors
+    t0 = 1_700_000_000 - (1_700_000_000 % 14400)
+    preds = [("BTC/USD", "4h", t0 + i * 14400, t0 + i * 14400 + 60, 60000, 0.6 + 0.01 * i, 0.5, 54, 6,
+              t0 + i * 14400 + 86400, 1, i % 2, 0.01) for i in range(10)]
+    _teacher_db("cptb", preds=preds[:5])
+    _teacher_db("pcbp", preds=preds, champion=(54, "/data/models/model_1.joblib", "4h", 6,
+                                               json.dumps({"holdout": {"auc": 0.561}, "trained_until": t0}), t0))
+    advisors._cache.clear()
+    snap = advisors.snapshot("pcbp")
+    assert snap is not None, advisors.status.get("pcbp")
+    assert advisors.status["pcbp"]["predictions"] == 10 and advisors.status["pcbp"]["champion"]["version"] == 54
+    T = np.array([t0 + 9 * 14400 + 3600])   # an hour after its last call
+    f = advisors.teacher_features("pcbp", "BTC/USD", T, snap, lookback=50)
+    assert abs(f["pcbp_p"].iloc[0] - 0.69) < 1e-9, "its raw probability at its latest call"
+    assert f["has_pcbp"].iloc[0] == 1.0
+    assert abs(f["pcbp_age_h"].iloc[0] - (3600 - 60) / 3600) < 1e-6
+    early = advisors.teacher_features("pcbp", "BTC/USD", np.array([t0 - 3600]), snap, lookback=50)
+    assert early["has_pcbp"].iloc[0] == 0.0, "no opinion before its first prediction"
+    future = advisors.teacher_features("cptb", "BTC/USD", T, advisors.snapshot("cptb"), lookback=50)
+    assert future["has_cptb"].iloc[0] == 0.0, "CPTB's last call (21h earlier) is too old to count on 4h candles"
+    assert np.isnan(f["pcbp_acc"].iloc[0]), "only 4 outcomes were known by then: too few for a track record"
+    later = advisors.teacher_features("pcbp", "BTC/USD", np.array([t0 + 20 * 14400]), snap, lookback=50)
+    assert abs(later["pcbp_acc"].iloc[0] - 0.5) < 1e-9, "track record once all 10 were known: right on 5"
 
 
 def test_exam_grades_each_teacher_on_its_own_hours_and_graduation_needs_a_streak():
@@ -71,7 +120,7 @@ def test_exam_grades_each_teacher_on_its_own_hours_and_graduation_needs_a_streak
     n = 1500
     y = (rng.random(n) < 0.4).astype(float)
     hold = pd.DataFrame({"y": y, "has_cptb": (rng.random(n) < 0.5).astype(float), "has_pcbp": 1.0,
-                         "cptb_p": np.where(rng.random(n) < 0.5, y, rng.random(n)), "pcbp_mean60": rng.normal(size=n)})
+                         "cptb_p": np.where(rng.random(n) < 0.5, y, rng.random(n)), "pcbp_p": rng.random(n)})
     hold.loc[hold["has_cptb"] == 0, "cptb_p"] = np.nan
     strong = y * 0.6 + rng.random(n) * 0.4
     e = teachers.exam(hold, strong, strong, strong)
@@ -85,43 +134,3 @@ def test_exam_grades_each_teacher_on_its_own_hours_and_graduation_needs_a_streak
                              {"judged": 2, "passed": True}, {"judged": 2, "passed": False}])
     assert g["streak"] == 3 and g["graduated"], "runs without teacher data don't break the streak"
     assert not teachers.graduation([{"judged": 2, "passed": True}, {"judged": 2, "passed": False}])["graduated"]
-
-
-def test_hub_reproduces_pcbp_neural_predictions_exactly():
-    """The fixture was made by PCBP's own NeuralOnlineModel; the hub's read-only copy must predict identically."""
-    from pathlib import Path
-    from app import pcbp_compat as pc
-    fx = json.loads((Path(__file__).parent / "fixtures" / "pcbp_neural_checkpoint.json").read_text())
-    m = pc.PCBPModel(fx["checkpoint"])
-    assert m.kind == "neural" and m.info["hidden"] == [16, 8]
-    got = m.predict(np.asarray(fx["features"]))
-    assert np.allclose(got, fx["predictions"], rtol=0, atol=1e-12)
-    linear_only = dict(fx["checkpoint"], kind="linear")
-    assert not np.allclose(pc.PCBPModel(linear_only).predict(np.asarray(fx["features"])), fx["predictions"]), \
-        "the network part really contributes"
-    bad = json.loads(json.dumps(fx["checkpoint"]))
-    bad["v"] = bad["v"][:-1]
-    import pytest
-    with pytest.raises(ValueError):
-        pc.PCBPModel(bad)
-
-
-def test_hub_rebuilds_pcbps_multi_timeframe_inputs_and_predictions_exactly():
-    """The fixture was made by PCBP's own engine code (its 12 features + the 5m..1d view, with missing minutes);
-    the hub's read-only copy must rebuild the same 52 inputs and the same predictions."""
-    from pathlib import Path
-    import time as _t
-    from app import pcbp_compat as pc
-    fx = json.loads((Path(__file__).parent / "fixtures" / "pcbp_mtf_checkpoint.json").read_text())
-    m = pc.PCBPModel(fx["checkpoint"])
-    assert m.mtf and m.n_features == 52
-    bars = pd.DataFrame(fx["bars"], columns=["ts", "open", "high", "low", "close", "volume"])
-    t0 = _t.time()
-    X = pc.model_inputs(m, bars, 60.0)
-    took = _t.time() - t0
-    for c in fx["check"]:
-        assert np.allclose(X[c["i"]], c["x"], rtol=0, atol=1e-9), c["i"]
-    rep = pc.replay(m, bars, 5, 60.0)
-    got = rep["pred"].to_numpy()[[c["i"] for c in fx["check"]]]
-    assert np.allclose(got, [c["pred"] for c in fx["check"]], rtol=0, atol=1e-12)
-    assert took < 5, f"rebuilding {len(bars)} bars took {took:.1f}s"

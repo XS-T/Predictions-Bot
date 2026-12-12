@@ -6,7 +6,7 @@ const lvlPill = (l) => `<span class="pill lvl-${esc(l)}">${esc(l)}</span>`;
 
 // ---------- views ----------
 function showView(v) {
-  const bot = v === 'hub' || v === 'cptb';
+  const bot = v === 'hub' || v === 'cptb' || v === 'pcbp';
   if (bot && v !== WS) { WS = v; resetWorkspace(); }
   VIEW = bot ? 'bot' : v;
   document.querySelectorAll('#gnav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
@@ -116,10 +116,8 @@ function botCard(b) {
   const up = b.up, st = !up ? 'down' : b.kill_switch ? 'kill' : !b.trading_enabled ? 'paused' : b.locked ? 'locked' : b.trading ? 'on' : 'paused';
   const label = {down: 'not answering', kill: 'KILL SWITCH', on: 'trading', paused: 'paused', locked: 'proving predictions'}[st];
   const m = b.model || {};
-  const model = b.name === 'pcbp'
-    ? (m.count ? `${m.count} models · ${(m.updates || 0).toLocaleString()} updates${m.rolling_accuracy != null ? ` · ${pct(m.rolling_accuracy)} recent direction` : ''}` : '—')
-    : (m.version ? `v${m.version}${m.auc != null ? ` · AUC ${m.auc.toFixed(3)}` : ''}${m.training ? ' · training…' : ''}` : (m.training ? 'training first model…' : 'no model yet'));
-  const tf = b.name === 'pcbp' ? `${b.timeframe || ''} · ${b.horizon_bars ?? ''} bars ahead` : `${b.timeframe || ''} · ${b.horizon_hours ?? ''}h ahead`;
+  const model = m.version ? `v${m.version}${m.auc != null ? ` · AUC ${m.auc.toFixed(3)}` : ''}${m.training ? ' · training…' : ''}` : (m.training ? 'training first model…' : 'no model yet');
+  const tf = `${b.timeframe || ''} · ${b.horizon_hours ?? ''}h ahead`;
   return `<div class="card botcard st-${st}">
     <div class="row between"><div class="bname"><span class="bd ${up ? 'up' : ''}"></span>${esc(b.label)}</div>
       <span class="row">${up ? `<span class="badge ${b.mode === 'live' ? 'live' : 'paper'}">${esc(String(b.mode || '').toUpperCase())}</span>` : ''}<span class="state">${label}</span></span></div>
@@ -157,7 +155,7 @@ function dots(ov) {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-bottoggle]'); if (!t) return;
   const bot = t.dataset.bottoggle, on = t.dataset.on === '1';
-  const call = bot === 'hub' ? ['/api/trading', {enabled: !on}] : bot === 'cptb' ? ['/api/bot/cptb/trading', {enabled: !on}] : ['/api/bot/pcbp/control/pause', {paused: on}];
+  const call = bot === 'hub' ? ['/api/trading', {enabled: !on}] : [`/api/bot/${bot}/trading`, {enabled: !on}];
   act(() => api(call[0], call[1], {raw: true}), `${BOTS[bot]} ${on ? 'paused' : 'resumed'}`);
 });
 let valLoaded = 0;
@@ -251,267 +249,6 @@ async function pollAlerts() {
   } catch (e) { /* not fatal */ }
 }
 $('bellBtn').onclick = () => showView('alerts');
-
-// ---------- PCBP (its own tabs: Overview, Trades, Predictions, Learning, Settings, Checks, Logs) ----------
-const PCOL = ['#338ced', '#e76624', '#00a888', '#9887ef', '#d28e05', '#e24d8b'];
-const pApi = (path, body) => api('/api/bot/pcbp/' + path, body, {raw: true});
-const accOpts = () => ({maintainAspectRatio: false, animation: false, parsing: false, interaction: {mode: 'index', intersect: false},
-  plugins: {legend: {display: true, position: 'top', align: 'end', labels: {boxWidth: 12, boxHeight: 2}},
-    tooltip: {callbacks: {label: c => `${c.dataset.label}: ${pct(c.parsed.y)}`}}},
-  scales: {x: {type: 'linear', title: {display: true, text: 'accuracy checkpoints (oldest → newest)'}, ticks: {precision: 0}},
-           y: {suggestedMin: 0.4, suggestedMax: 0.65, ticks: {callback: v => pct(v, 0)}}}});
-const pAccChart = new Chart($('pAccChart'), {type: 'line', data: {datasets: []}, options: accOpts()});
-const pAccChart2 = new Chart($('pAccChart2'), {type: 'line', data: {datasets: []}, options: accOpts()});
-const pEqChart = new Chart($('pEqChart'), {type: 'line', data: {labels: [], datasets: [{data: [], borderColor: '#4cc2ff', backgroundColor: 'rgba(76,194,255,.08)', fill: true, pointRadius: 0, tension: .25, borderWidth: 2}]},
-  options: {maintainAspectRatio: false, animation: false, plugins: {legend: {display: false}, tooltip: {callbacks: {label: c => usd(c.parsed.y)}}},
-    scales: {x: {ticks: {maxTicksLimit: 6}}, y: {ticks: {callback: v => usd(v, 0)}}}}});
-const pPnlChart = new Chart($('pPnlChart'), {type: 'line', data: {labels: [], datasets: [{data: [], borderColor: '#00a888', backgroundColor: 'rgba(0,168,136,.08)', fill: true, pointRadius: 0, stepped: true, borderWidth: 2}]},
-  options: {maintainAspectRatio: false, animation: false, plugins: {legend: {display: false}, tooltip: {callbacks: {label: c => usd(c.parsed.y)}}},
-    scales: {x: {ticks: {maxTicksLimit: 6}}, y: {ticks: {callback: v => usd(v, 0)}}}}});
-const pHourChart = new Chart($('pHourChart'), {type: 'line', data: {labels: [], datasets: []},
-  options: {maintainAspectRatio: false, animation: false, interaction: {mode: 'index', intersect: false},
-    plugins: {legend: {position: 'bottom'}, tooltip: {callbacks: {label: c => `${c.dataset.label}: ${pct(c.parsed.y)}`}}},
-    scales: {x: {ticks: {maxTicksLimit: 8}}, y: {suggestedMin: 0.3, suggestedMax: 0.7, ticks: {callback: v => pct(v, 0)}}}}});
-const pSizeChart = new Chart($('pSizeChart'), {type: 'bar', data: {labels: [], datasets: []},
-  options: {maintainAspectRatio: false, animation: false, plugins: {legend: {position: 'bottom'}, tooltip: {callbacks: {label: c => `${c.dataset.label}: ${pct(c.parsed.y)}`}}},
-    scales: {y: {suggestedMin: 0.3, suggestedMax: 0.7, ticks: {callback: v => pct(v, 0)}}}}});
-let P = null, pTab = 'overview', pSetTouched = false, pSetRows = [];
-const ret = (v, d = 3) => v == null ? '—' : `<span class="${cls(v)}">${(v * 100).toFixed(d)}%</span>`;
-const kpiHtml = (rows) => rows.map(([t, v, d]) => `<div class="card kpi"><h3>${t}</h3><div class="v">${v}</div><div class="s">${d || ''}</div></div>`).join('');
-const checkList = (v) => '<table>' + v.checks.map(c => `<tr><td><span class="light ${c.level === 'warn' ? 'warn' : c.ok ? 'ok' : 'fail'}"></span>${esc(c.name)}</td><td class="muted small wrap">${esc(c.detail)}</td></tr>`).join('') + '</table>';
-const accDatasets = (models) => Object.entries(models).map(([k, m], i) => ({label: k, data: (m.accuracy_history || []).map((y, x) => ({x, y})),
-  borderColor: PCOL[i % PCOL.length], backgroundColor: PCOL[i % PCOL.length], borderWidth: 2, pointRadius: (m.accuracy_history || []).length < 3 ? 4 : 0, tension: .2}));
-
-document.querySelectorAll('#pnav button').forEach(b => b.onclick = () => {
-  pTab = b.dataset.ptab;
-  document.querySelectorAll('#pnav button').forEach(x => x.classList.toggle('active', x === b));
-  document.querySelectorAll('#view-pcbp .ptab').forEach(x => x.classList.toggle('active', x.id === 'ptab-' + pTab));
-  refreshPcbp();
-});
-
-async function refreshPcbp() {
-  let s;
-  try { s = await pApi('status'); $('pDown').hidden = true; }
-  catch (e) {
-    $('pDown').hidden = false; $('pDown').textContent = `PCBP isn't answering: ${e.message}`;
-    $('pStrip').className = 'status-strip warn'; $('pStripText').textContent = `Not connected: ${e.message}`;
-    return;
-  }
-  P = s;
-  const kill = s.kill_switch || {}, ctl = s.control || {};
-  $('pMode').textContent = String(s.mode).toUpperCase(); $('pMode').className = 'badge ' + (s.mode === 'live' ? 'live' : 'paper');
-  $('pKillBadge').hidden = !kill.on; $('pPausedBadge').hidden = !ctl.paused;
-  const alive = !!s.loop?.last_iteration_at && Date.now() / 1000 - s.loop.last_iteration_at < 3 * s.poll_seconds + 30;
-  $('pDot').classList.toggle('on', alive);
-  $('pOffline').hidden = !s.offline;
-  $('pPauseBtn').textContent = ctl.paused ? 'Resume trading' : 'Pause trading'; $('pPauseBtn').className = 'btn ' + (ctl.paused ? 'go' : '');
-  $('pKillBtn').textContent = kill.on ? 'Reset kill switch' : 'Kill switch';
-  const models = Object.values(s.models || {}), unlocked = models.filter(m => m.trading_unlocked).length;
-  const kinds = [...new Set(models.map(m => m.kind === 'neural' ? `neural network ${(m.hidden || []).join('-')}` : 'linear'))].join(', ');
-  const trading = kill.on ? 'kill switch ON' : ctl.paused ? 'trading paused (still learning)' : !models.length ? 'no models yet'
-    : unlocked === models.length ? 'trading on every coin' : unlocked ? `trading ${unlocked} of ${models.length} coins (the rest are proving predictions)` : 'trading locked until predictions prove accurate';
-  $('pStrip').className = 'status-strip ' + (!alive ? 'warn' : kill.on ? 'warn' : 'ready');
-  $('pStripText').textContent = alive ? `Running — ${kinds || 'models loading'} · ${trading} · ${s.bar_interval} bars, predicts ${s.horizon_bars} bars ahead · loop ${ago(s.loop.last_iteration_at)}`
-    : `PCBP's loop hasn't run for a while (last ${ago(s.loop?.last_iteration_at)}). Check its container log.`;
-  try {
-    if (pTab === 'overview') await pOverview(s);
-    else if (pTab === 'trades') await pTrades();
-    else if (pTab === 'predictions') await pPredictions();
-    else if (pTab === 'learning') await pLearning();
-    else if (pTab === 'settings') await pSettings();
-    else if (pTab === 'checks') await pChecks();
-    else if (pTab === 'logs') await pJournal();
-  } catch (e) { toast(`PCBP ${pTab}: ${e.message}`); }
-}
-
-async function pOverview(s) {
-  const a = s.account || {}, models = s.models || {}, ms = Object.values(models);
-  $('pInfo').textContent = `v${s.version} · coins ${(s.symbols || []).join(', ')} · data in ${s.data_dir || ''}`;
-  const [eq, tr, v] = await Promise.all([pApi('equity').catch(() => []), pApi('trades').catch(() => null), pApi('validate').catch(() => null)]);
-  const sm = tr?.summary || {};
-  const ra = ms.filter(m => m.outcomes >= 50).map(m => m.rolling_accuracy);
-  $('pKpis').innerHTML = kpiHtml([
-    ['Equity', a.error ? '—' : usd(a.equity), a.error ? esc(a.error) : `cash ${usd(a.cash)} · ${esc(a.mode || '')}`],
-    ['Closed-trade P&L', sm.trips ? `<span class="${cls(sm.pnl)}">${usd(sm.pnl)}</span>` : '—', sm.trips ? `${sm.trips} round trips · after ${tr.fee_bps} bps fees per side` : 'no closed trades yet'],
-    ['Trade win rate', sm.trips ? pct(sm.win_rate) : '—', sm.trips ? `avg ${pct(sm.avg_net_return, 2)} net per trade` : ''],
-    ['Recent direction accuracy', ra.length ? pct(ra.reduce((x, y) => x + y, 0) / ra.length) : '—', '50% = coin flip · ' + ms.map(m => (m.outcomes || 0).toLocaleString()).join(' / ') + ' graded'],
-    ['Models', ms.length ? (ms.every(m => m.kind === 'neural') ? 'neural network' : ms.map(m => m.kind).join(', ')) : '—',
-      ms.some(m => m.migrated_from) ? `migrated from ${[...new Set(ms.map(m => m.migrated_from).filter(Boolean))].join(', ')}` : `${ms.reduce((n, m) => n + (m.n_updates || 0), 0).toLocaleString()} learning updates`],
-    ['Kill switch', pKillTxt(s), s.kill_switch?.reason || ''],
-  ]);
-  pEqChart.data.labels = eq.map(r => dt(r.ts)); pEqChart.data.datasets[0].data = eq.map(r => r.equity); pEqChart.update();
-  $('pEqNote').textContent = eq.length ? `${eq.length} samples, one every 5 minutes while PCBP trades.` : 'PCBP starts recording equity every 5 minutes with this version.';
-  pAccChart.data.datasets = accDatasets(models); pAccChart.update();
-  $('pAccNote').textContent = '50% = coin flip. Each point is the share of recent predictions whose direction was right.';
-  const D = s.decisions || {}, G = s.gates || {};
-  $('pDecTbl').innerHTML = '<tr><th>Coin</th><th>Price</th><th>Predicted move</th><th>Needs</th><th>Decision</th><th>When</th></tr>' + (s.symbols || []).map(k => {
-    const d = D[k], g = G[k] || {};
-    if (!d) return `<tr><td>${esc(k)}</td><td colspan="5" class="muted">warming up (needs 30 bars)</td></tr>`;
-    const act = d.action === 'locked' ? `<span class="pill" title="${esc((d.reasons || []).join('; '))}">locked</span>` : d.action === 'vetoed' ? `<span class="pill loss" title="${esc((d.reasons || []).join('; '))}">vetoed</span>`
-      : d.action === 'buy' || d.action === 'sell' ? `<span class="pill buy">${d.action.toUpperCase()}</span>` : `<span class="pill">${esc(d.action)}</span>`;
-    return `<tr><td>${esc(k)}</td><td class="num">${px(d.price)}</td><td class="num">${ret(d.predicted_return)}</td>
-      <td class="num">${g.threshold == null ? '<span class="muted small" title="recent accuracy at or below 50%: no edge to trade on">no edge yet</span>' : '±' + (g.threshold * 100).toFixed(3) + '%'}</td><td>${act}</td><td>${ago(d.ts)}</td></tr>`;
-  }).join('');
-  $('pChecks').innerHTML = v ? checkList(v) : '<p class="muted">—</p>';
-  $('pPos2').innerHTML = '<tr><th>Coin</th><th>Qty</th><th></th></tr>' + (Object.entries(a.positions || {}).map(([k, q]) =>
-    `<tr><td>${esc(k)}</td><td class="num">${(+q).toPrecision(6)}</td><td><button class="btn" data-pclose="${esc(k)}">Close</button></td></tr>`).join('')
-    || '<tr><td colspan="3" class="muted">No open positions</td></tr>');
-}
-const pKillTxt = (s) => s.kill_switch?.on ? '<span class="neg">ON</span>' : 'clear';
-
-async function pTrades() {
-  const t = await pApi('trades'), sm = t.summary || {}, trips = t.trips || [];
-  $('pTradeKpis').innerHTML = kpiHtml([
-    ['Round trips', (sm.trips || 0).toLocaleString(), t.journal_since ? `journal since ${dt(t.journal_since)}` : ''],
-    ['Net P&L', sm.trips ? `<span class="${cls(sm.pnl)}">${usd(sm.pnl)}</span>` : '—', `after ${t.fee_bps} bps fees per side`],
-    ['Win rate', sm.trips ? pct(sm.win_rate) : '—', sm.trips ? `${sm.wins} won` : ''],
-    ['Avg net per trade', sm.trips ? pct(sm.avg_net_return, 2) : '—', ''],
-    ['Avg hold', sm.avg_hold_seconds != null ? dur(sm.avg_hold_seconds) : '—', ''],
-    ['Learned from', (sm.learned || 0).toLocaleString(), 'closed trades used as lessons'],
-  ]);
-  const asc = trips.slice().reverse(); let c = 0;
-  pPnlChart.data.labels = asc.map(x => dt(x.exit_ts)); pPnlChart.data.datasets[0].data = asc.map(x => (c += x.pnl)); pPnlChart.update();
-  $('pSymTbl').innerHTML = '<tr><th>Coin</th><th>Trips</th><th>Win rate</th><th>P&amp;L</th></tr>' + (Object.entries(sm.by_symbol || {}).map(([k, b]) =>
-    `<tr><td>${esc(k)}</td><td class="num">${b.trips}</td><td class="num">${pct(b.wins / b.trips)}</td><td class="num ${cls(b.pnl)}">${usd(b.pnl)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">None yet</td></tr>');
-  $('pOpenTbl').innerHTML = '<tr><th>Coin</th><th>Qty</th><th>Entry</th><th>Since</th></tr>' + ((t.open || []).map(o =>
-    `<tr><td>${esc(o.symbol)}</td><td class="num">${(+o.qty).toPrecision(5)}</td><td class="num">${px(o.entry_price)}</td><td>${ago(o.entry_ts)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nothing open</td></tr>');
-  $('pTripTbl').innerHTML = '<tr><th>Closed</th><th>Coin</th><th>Qty</th><th>Entry</th><th>Exit</th><th>Net</th><th>P&amp;L</th><th>Held</th><th>Why it closed</th><th>Lesson</th></tr>' + (trips.slice(0, 300).map(x =>
-    `<tr><td>${dt(x.exit_ts)}</td><td>${esc(x.symbol)}</td><td class="num">${(+x.qty).toPrecision(5)}</td><td class="num">${px(x.entry_price)}</td><td class="num">${px(x.exit_price)}</td>
-     <td class="num">${ret(x.net_return, 2)}</td><td class="num ${cls(x.pnl)}">${usd(x.pnl)}</td><td>${dur(x.held_seconds)}</td><td class="small">${esc(x.exit_reason)}</td>
-     <td>${x.learned ? '<span class="pill win">learned</span>' : x.learned === false ? '<span class="pill">not used</span>' : '<span class="muted small">before trade learning</span>'}</td></tr>`).join('')
-    || '<tr><td colspan="10" class="muted">No closed trades yet. PCBP buys only once a coin\'s predictions have proven accurate.</td></tr>');
-  $('pTripNote').textContent = `Rebuilt from PCBP's whole journal, including trades from before it learned from them. P&L is at the bar price with ${t.fee_bps} bps fees per side (PCBP's fee setting), not Alpaca's fills.`;
-}
-
-async function pPredictions() {
-  const sym = $('pPredSym').value, r = await pApi('predictions?limit=3000' + (sym ? '&symbol=' + encodeURIComponent(sym) : ''));
-  const opts = (P?.symbols || []);
-  if ($('pPredSym').options.length !== opts.length + 1) $('pPredSym').innerHTML = '<option value="">All coins</option>' + opts.map(o => `<option>${esc(o)}</option>`).join('');
-  $('pPredSym').value = sym;
-  const o = r.overall || {}, rows = r.rows || [];
-  $('pPredKpis').innerHTML = kpiHtml([
-    ['Graded (shown)', (o.n || 0).toLocaleString(), `each checked ${r.horizon_bars} × ${r.bar_interval} after it was made`],
-    ['Direction right', o.n ? pct(o.hit_rate) : '—', '50% = coin flip'],
-    ['On trade signals', o.signal_hit_rate != null ? pct(o.signal_hit_rate) : '—', o.n ? `${o.signals} predictions cleared the trade gate` : ''],
-    ['Average miss', o.n ? (o.mae * 100).toFixed(3) + '%' : '—', 'predicted vs actual move'],
-    ['Waiting', (r.pending || []).length, 'not graded yet'],
-  ]);
-  const per = r.summary || {}, keys = Object.keys(per).filter(k => per[k].n);
-  const hours = [...new Set(keys.flatMap(k => per[k].hourly.map(h => h.ts)))].sort((a, b) => a - b).slice(-72);
-  pHourChart.data.labels = hours.map(h => dt(h));
-  pHourChart.data.datasets = keys.map((k, i) => { const m = Object.fromEntries(per[k].hourly.map(h => [h.ts, h.hit_rate]));
-    return {label: k, data: hours.map(h => m[h] ?? null), borderColor: PCOL[i % PCOL.length], backgroundColor: PCOL[i % PCOL.length], borderWidth: 2, pointRadius: 0, spanGaps: true, tension: .2}; });
-  pHourChart.update();
-  pSizeChart.data.labels = ['smallest', '2', '3', '4', 'largest'];
-  pSizeChart.data.datasets = keys.map((k, i) => ({label: k, data: per[k].by_size.map(b => b.hit_rate), backgroundColor: PCOL[i % PCOL.length], borderRadius: 3}));
-  pSizeChart.update();
-  $('pPredTbl').innerHTML = '<tr><th>Graded</th><th>Coin</th><th>Predicted</th><th>Actual</th><th>Right?</th><th>Bot did</th></tr>' + (rows.slice(0, 300).map(x =>
-    `<tr><td>${dt(x.at)}</td><td>${esc(x.symbol)}</td><td class="num">${ret(x.pred)}</td><td class="num">${ret(x.actual)}</td>
-     <td>${x.hit ? '<span class="pill win">right</span>' : '<span class="pill loss">wrong</span>'}</td><td class="small">${esc(x.action || '')}</td></tr>`).join('')
-    || '<tr><td colspan="6" class="muted">PCBP records graded predictions from this version on. The first ones appear a few minutes after it restarts.</td></tr>');
-  $('pPendTbl').innerHTML = '<tr><th>Made</th><th>Coin</th><th>Predicted</th><th>Graded</th><th>Bot did</th></tr>' + ((r.pending || []).slice(0, 200).map(x =>
-    `<tr><td>${dt(x.ts)}</td><td>${esc(x.symbol)}</td><td class="num">${ret(x.pred)}</td><td>${ago(x.matures_at)}</td><td class="small">${esc(x.action || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">None</td></tr>');
-}
-
-async function pLearning() {
-  const L = await pApi('learning'), M = L.models || {};
-  const f = (v, d = 4) => v == null ? '—' : (+v).toPrecision(d);
-  $('pModelCards').innerHTML = Object.values(M).map(m => {
-    const u = m.unlock || {}, w1 = u.needed ? Math.min(100, 100 * u.outcomes / u.needed) : 100, w2 = Math.max(0, Math.min(100, 100 * (m.rolling_accuracy - 0.5) / Math.max(1e-9, u.accuracy_needed - 0.5)));
-    return `<div class="card mcard"><div class="row between"><h3>${esc(m.symbol)}</h3>
-      <span>${m.kind === 'neural' ? '<span class="pill buy">neural network</span>' : '<span class="pill">linear</span>'} ${m.migrated_from ? `<span class="pill">migrated from ${esc(m.migrated_from)}</span>` : ''}
-      ${m.trading_unlocked ? '<span class="pill win">trading unlocked</span>' : '<span class="pill">proving predictions</span>'}</span></div>
-      <p class="small" style="margin:0 0 10px">${esc(m.architecture)}${m.network_share != null ? ` · ${pct(m.network_share, 0)} of each prediction comes from the network` : ''}</p>
-      ${u.on ? `<div class="gate-row"><span>Graded predictions</span><span class="muted small">${(u.outcomes || 0).toLocaleString()} of ${(u.needed || 0).toLocaleString()}</span><span class="progress"><i style="width:${w1.toFixed(0)}%;${w1 >= 100 ? 'background:var(--green)' : ''}"></i></span></div>
-      <div class="gate-row"><span>Recent direction accuracy</span><span class="muted small">${pct(m.rolling_accuracy)} of ${pct(u.accuracy_needed, 0)} needed</span><span class="progress"><i style="width:${w2.toFixed(0)}%;${m.rolling_accuracy >= u.accuracy_needed ? 'background:var(--green)' : ''}"></i></span></div>` : '<p class="muted small">Trading lockout is off.</p>'}
-      <div class="kvs" style="margin-top:10px">
-        <span>Direction right (all time)</span><span>${pct(m.directional_accuracy)} of ${(m.outcomes || 0).toLocaleString()}</span>
-        <span>Learning updates</span><span>${(m.n_updates || 0).toLocaleString()}</span>
-        <span>Trade lessons</span><span>${m.trade_lessons} (${m.trade_wins} won)</span>
-        <span>Trade gate</span><span>${m.threshold == null ? 'no edge yet: accuracy at or below 50%' : `±${(m.threshold * 100).toFixed(3)}% (${esc(m.gate)})`}</span>
-        <span>Learning rate</span><span>${f(m.learning_rate, 3)} (decay ${f(m.lr_decay, 5)})</span>
-        <span>Regularisation</span><span>L2 ${f(m.l2_reg, 2)}${m.nn_l2 != null ? ` · network ${f(m.nn_l2, 2)}` : ''}</span>
-        <span>Average miss</span><span>${m.mae != null ? (m.mae * 100).toFixed(3) + '%' : '—'}</span>
-        <span>Checkpoint</span><span>${esc(m.checkpoint?.file)} · saved ${ago(m.checkpoint?.saved_at)}</span>
-      </div></div>`;
-  }).join('') || '<div class="card muted">No models yet</div>';
-  pAccChart2.data.datasets = accDatasets(M); pAccChart2.update();
-  $('pMigTbl').innerHTML = '<tr><th>When</th><th>Coin</th><th>What</th></tr>' + ((L.migrations || []).map(e => {
-    const {ts, type, symbol, ...rest} = e;
-    return `<tr><td>${dt(ts)}</td><td>${esc(symbol || '')}</td><td class="small wrap">${esc(Object.entries(rest).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · '))}</td></tr>`;
-  }).join('') || `<tr><td colspan="3" class="muted">No migrations in the journal${L.journal_since ? ` (since ${dt(L.journal_since)})` : ''}. ${Object.values(M).every(m => m.kind === 'neural') ? 'Every model is a neural network.' : ''}</td></tr>`);
-  $('pBakTbl').innerHTML = '<tr><th>File</th><th>Saved</th><th>Size</th></tr>' + ((L.backups || []).map(b =>
-    `<tr><td class="mono small">${esc(b.file)}</td><td>${dt(b.at)}</td><td class="num">${(b.bytes / 1024).toFixed(1)} KB</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No backups: nothing has been migrated yet</td></tr>');
-}
-
-async function pSettings() {
-  const r = await pApi('settings');
-  pSetRows = r.settings || [];
-  if (!pSetTouched) {
-    const groups = [...new Set(pSetRows.map(x => x.group))];
-    $('pSetForm').innerHTML = groups.map(g => `<h3 style="margin:14px 0 8px">${esc(g)}</h3><div class="form">` + pSetRows.filter(x => x.group === g).map(x => {
-      const id = 'ps_' + x.key, ov = x.override;
-      const input = x.type === 'bool'
-        ? `<select id="${id}" class="btn"><option value="">config.yaml (${x.config ? 'on' : 'off'})</option><option value="true" ${ov === true ? 'selected' : ''}>on</option><option value="false" ${ov === false ? 'selected' : ''}>off</option></select>`
-        : `<input id="${id}" type="number" step="any" min="${x.min}" max="${x.max}" value="${ov ?? ''}" placeholder="${x.config}">`;
-      return `<div class="field"><label for="${id}">${esc(x.label)}</label>${input}<small>now ${x.type === 'bool' ? (x.value ? 'on' : 'off') : x.value} · config.yaml ${x.type === 'bool' ? (x.config ? 'on' : 'off') : x.config}${x.type !== 'bool' ? ` · allowed ${x.min}–${x.max}` : ''}${x.help ? ' · ' + esc(x.help) : ''}</small></div>`;
-    }).join('') + '</div>').join('');
-    $('pSetForm').querySelectorAll('input,select').forEach(el => { el.disabled = !isAdmin(); el.addEventListener('input', () => pSetTouched = true); el.addEventListener('change', () => pSetTouched = true); });
-  }
-  $('pSetMsg').textContent = r.updated_by ? `Last changed by ${r.updated_by} ${ago(r.updated_at)}.` : '';
-  $('pFixedTbl').innerHTML = (r.fixed || []).map(x => `<tr><td>${esc(x.label)}</td><td class="mono small">${esc(Array.isArray(x.value) ? x.value.join(', ') : String(x.value))}</td></tr>`).join('');
-}
-$('pSetSave').onclick = () => act(async () => {
-  const body = {};
-  for (const x of pSetRows) {
-    const el = $('ps_' + x.key); if (!el) continue;
-    const v = el.value, cur = x.override;
-    const next = v === '' ? null : x.type === 'bool' ? v === 'true' : Number(v);
-    if (next !== cur) body[x.key] = next;
-  }
-  if (!Object.keys(body).length) return toast('Nothing changed');
-  await pApi('settings', body); pSetTouched = false; await pSettings();
-}, 'PCBP settings saved — applied on its next bar');
-
-async function pChecks() {
-  const c = await pApi('checks');
-  $('pChecks2').innerHTML = checkList(c.validate);
-  $('pVetoSum').innerHTML = `<p class="small" style="margin:0 0 8px">${c.vetoes_24h.toLocaleString()} trades the risk gate refused in the last 24 hours, by reason:</p>`;
-  $('pVetoTbl').innerHTML = (c.veto_reasons_24h || []).map(([r, n]) => `<tr><td class="small wrap">${esc(r)}</td><td class="num">${n.toLocaleString()}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>';
-  $('pVetoRecent').innerHTML = '<tr><th>When</th><th>Coin</th><th>Why</th></tr>' + ((c.recent_vetoes || []).map(v => `<tr><td>${dt(v.ts)}</td><td>${esc(v.symbol)}</td><td class="small wrap">${esc((v.reasons || []).join('; '))}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">None</td></tr>');
-  $('pLockTbl').innerHTML = '<tr><th>When</th><th>Coin</th><th>Change</th><th>Why</th></tr>' + ((c.locks || []).map(e => `<tr><td>${dt(e.ts)}</td><td>${esc(e.symbol)}</td>
-    <td>${e.type === 'trading_unlocked' ? '<span class="pill win">unlocked</span>' : '<span class="pill">locked</span>'}</td><td class="small wrap">${esc((e.reasons || []).join('; ') || `accuracy ${pct(e.rolling_accuracy)} over ${e.outcomes}`)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">None yet</td></tr>');
-  const ctl = [...(c.controls || []), ...(c.settings_changes || [])].sort((x, y) => y.ts - x.ts).slice(0, 80);
-  $('pCtlTbl').innerHTML = '<tr><th>When</th><th>Who</th><th>What</th></tr>' + (ctl.map(e => `<tr><td>${dt(e.ts)}</td><td>${esc(e.by || '')}</td><td class="small wrap">${esc(e.type === 'settings'
-    ? 'settings: ' + Object.entries(e.changes || {}).map(([k, v]) => `${k} ${v[0]} → ${v[1]}`).join(', ') : e.action + (e.reason ? ' · ' + e.reason : ''))}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">None</td></tr>');
-  const bad = [...(c.bad_bars || []).map(b => ({ts: b.ts, what: `bad bar for ${b.symbol}: close ${b.close}`})), ...(c.loop_errors || []).map(e => ({ts: e.ts, what: e.message}))].sort((x, y) => y.ts - x.ts);
-  $('pBadTbl').innerHTML = '<tr><th>When</th><th>What</th></tr>' + (bad.map(b => `<tr><td>${dt(b.ts)}</td><td class="small wrap">${esc(b.what)}</td></tr>`).join('') || '<tr><td colspan="2" class="muted">None</td></tr>');
-}
-
-async function pJournal() {
-  const t = $('pJType').value, q = $('pJq').value.trim();
-  const rows = await pApi(`journal?limit=400${t ? '&type=' + encodeURIComponent(t) : ''}${q ? '&q=' + encodeURIComponent(q) : ''}`);
-  $('pJournal').innerHTML = '<tr><th>When</th><th>Type</th><th>Coin</th><th>Details</th></tr>' + (rows.slice().reverse().map(r => {
-    const {ts, type, symbol, ...rest} = r;
-    const d = type === 'trade' ? `${rest.side} ${rest.qty} @ ${px(+rest.price)} · predicted ${(+rest.predicted_return * 100).toFixed(3)}% · ${rest.mode || ''}`
-      : type === 'trade_lesson' ? `closed ${px(+rest.entry_price)} → ${px(+rest.exit_price)} · ${(+rest.realized_return * 100).toFixed(3)}% after fees · ${rest.reason} · ${rest.learned ? 'learned' : 'not learned'}`
-      : type === 'veto' ? `predicted ${(+rest.predicted_return * 100).toFixed(3)}% · ${(rest.reasons || []).join('; ')}`
-      : type === 'control' ? `${rest.action} by ${rest.by}${rest.reason ? ' · ' + rest.reason : ''}`
-      : type === 'settings' ? `by ${rest.by}: ` + Object.entries(rest.changes || {}).map(([k, v]) => `${k} ${v[0]} → ${v[1]}`).join(', ')
-      : JSON.stringify(rest);
-    return `<tr><td>${dt(ts)}</td><td><span class="pill ${type === 'trade' ? 'buy' : type === 'veto' ? 'loss' : ''}">${esc(type)}</span></td><td>${esc(symbol || '')}</td><td class="wrap small">${esc(d)}</td></tr>`;
-  }).join('') || '<tr><td colspan="4" class="muted">Nothing matches</td></tr>');
-}
-$('pJType').onchange = pJournal; $('pJGo').onclick = pJournal; $('pJq').addEventListener('keydown', e => { if (e.key === 'Enter') pJournal(); });
-$('pPredSym').onchange = pPredictions;
-$('pPauseBtn').onclick = () => act(() => pApi('control/pause', {paused: !P.control.paused}), P?.control?.paused ? 'PCBP resumed' : 'PCBP paused');
-$('pKillBtn').onclick = () => {
-  if (P.kill_switch.on) return confirm('Reset PCBP\'s kill switch? It can trade again on its next bar.') && act(() => pApi('control/kill', {on: false}), 'PCBP kill switch reset');
-  const reason = prompt('Kill switch for PCBP. Reason (optional):', '');
-  if (reason !== null) act(() => pApi('control/kill', {on: true, reason}), 'PCBP kill switch ON');
-};
-$('pCloseAll').onclick = () => confirm('Close every PCBP position now?') && act(() => pApi('control/close', {}), 'PCBP positions closed');
-$('pPos2').onclick = (e) => { const s = e.target.dataset.pclose; if (s && confirm(`Close PCBP's ${s} position?`)) act(() => pApi('control/close', {symbol: s}), `${s} closed`); };
 
 // ---------- system ----------
 const mb = (b) => b == null ? '—' : b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
@@ -608,7 +345,6 @@ async function refreshView() {
   if (viewBusy) return; viewBusy = true;
   try {
     if (VIEW === 'overview') await refreshOverview();
-    else if (VIEW === 'pcbp') await refreshPcbp();
     else if (VIEW === 'alerts') await refreshAlerts();
     else if (VIEW === 'system') await refreshSystem();
     else if (VIEW === 'users') await refreshUsers();

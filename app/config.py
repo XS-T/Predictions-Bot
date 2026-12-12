@@ -28,10 +28,7 @@ DB_URL = os.getenv("DB_URL", f"sqlite:///{(DATA_DIR / 'bot.db').as_posix()}")
 
 # Advisors: the other two bots' data folders, mounted READ-ONLY. Nothing here is ever written to.
 CPTB_DATA_DIR = Path(os.getenv("CPTB_DATA_DIR", "/advisors/cptb"))      # CPTB (crypto bot): bot.db + models/
-PCBP_DATA_DIR = Path(os.getenv("PCBP_DATA_DIR", "/advisors/pcbp"))      # PCBP: models/model_<SYM>.json
-# PCBP's config isn't in its data volume, so its candle size and horizon are given here (PCBP defaults)
-PCBP_BAR_INTERVAL = os.getenv("PCBP_BAR_INTERVAL", "1Min")              # 1Min, 5Min, 15Min or 1Hour
-PCBP_HORIZON_BARS = int(os.getenv("PCBP_HORIZON_BARS", "5"))
+PCBP_DATA_DIR = Path(os.getenv("PCBP_DATA_DIR", "/advisors/pcbp"))      # PCBP (same Crypto Bot code): bot.db + models/
 
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8002"))  # Docker sets 8000 inside the container

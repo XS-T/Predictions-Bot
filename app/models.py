@@ -176,4 +176,4 @@ def model_X(model, X, fallback=None):
         cols = list(names) if names is not None else None
     if not cols:
         return X[fallback] if fallback is not None else X
-    return X[list(cols)]
+    return X.reindex(columns=list(cols))  # an input the table no longer has counts as unknown (NaN), not a crash

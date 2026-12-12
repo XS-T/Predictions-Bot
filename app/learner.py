@@ -187,7 +187,7 @@ class Brain:
         out = {"holdout_rows": int(len(hold)),
                "rows_with_cptb": int((both["has_cptb"] > 0).sum()),
                "rows_with_pcbp": int((both["has_pcbp"] > 0).sum()),
-               "pcbp_rows_recorded_live": int((both.get("source_pcbp", pd.Series(dtype=str)) == "pcbp_live").sum()),
+               "pcbp_rows_from_model": int((both.get("source_pcbp", pd.Series(dtype=str)) == "pcbp_model").sum()),
                "cptb_rows_from_model": int((both.get("source_cptb", pd.Series(dtype=str)) == "cptb_model").sum())}
         try:
             cov = ((hold["has_cptb"] > 0) | (hold["has_pcbp"] > 0)).to_numpy()
@@ -294,7 +294,8 @@ class Brain:
                 w = 0.5 ** (age_days / st["recency_half_life_days"])
                 # real trades carry real execution: paper counts 3x, live 6x a candle sample
                 mult = df["source"].map({"trade_paper": 3.0, "trade_live": 6.0,
-                                         "teacher_cptb_paper": 2.0, "teacher_cptb_live": 4.0}).fillna(1.0)
+                                         "teacher_cptb_paper": 2.0, "teacher_cptb_live": 4.0,
+                                         "teacher_pcbp_paper": 2.0, "teacher_pcbp_live": 4.0}).fillna(1.0)
                 return (w * mult).to_numpy()
 
             model_type = st.get("model_type", "ensemble")
