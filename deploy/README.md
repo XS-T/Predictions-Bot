@@ -6,7 +6,7 @@ One stack runs everything, and **one dashboard** controls it all:
 |---|---|---|
 | `hub` | **Predictions Bot + the dashboard for all three bots.** The only container on Traefik. | `https://BOT_DOMAIN/` |
 | `cptb` | CPTB crypto bot, headless | only the hub, over the private `bots` network |
-| `pcbp` | PCBP: the same Crypto Bot image as CPTB, with its own data, Alpaca account and key, headless | only the hub, over the private `bots` network |
+| `pcbp` | PCBP: its own image, running the same engine as CPTB, with its own data, Alpaca account and key, headless | only the hub, over the private `bots` network |
 | `migrate` | Runs once before the bots start: brings existing data across | (exits when done) |
 
 - **One login, one dashboard.** CPTB and PCBP have no pages, no password logins and no published ports. The hub's server talks to them over the private `bots` network with a shared key per bot (`CPTB_TOKEN`, `PCBP_TOKEN`) and tells each bot which hub user acted, so their own logs say who did what. Browsers only ever talk to the hub and never see those keys.
@@ -29,11 +29,11 @@ Files:
 |---|---|---|
 | `hub`, `migrate` | `ghcr.io/xs-t/predictions-bot:latest` | this repo, `main` |
 | `cptb` | `ghcr.io/xs-t/crypto-bot:latest` | XS-T/CPTB, `master` |
-| `pcbp` | `ghcr.io/xs-t/crypto-bot:latest` (the same image as `cptb`) | XS-T/CPTB, `master` |
+| `pcbp` | `ghcr.io/xs-t/pcbp:latest` | XS-T/PCBP, `main` |
 
 Each repo's GitHub Action runs its tests first, then publishes `:latest` from the default branch; pull requests only do a test build. After merging a change in any repo, wait for its Action to finish (green tick), then update the stack with **Re-pull image** ticked. Override any image with `HUB_IMAGE`, `CPTB_IMAGE` or `PCBP_IMAGE`.
 
-Use images from the same period. The hub reads CPTB's and PCBP's data and model formats, so a much older Crypto Bot image may show as not answering or as failing checks.
+Use images from the same period. The hub reads CPTB's and PCBP's data and model formats, so a much older CPTB or PCBP image may show as not answering or as failing checks.
 
 ---
 
@@ -46,7 +46,7 @@ Your data lives in the bots' old volumes (CPTB's is usually `<stack name>_crypto
 - **Nothing half-copied is ever used.** The copy is built in a temporary folder and only moved into place once it's complete and checked. If anything fails, the bots don't start, the log says why, and the next deploy tries again from scratch.
 - **It never overwrites.** If this stack's volume for a bot already has data, it's left exactly as it is, so redeploying is always safe.
 - **It won't copy from a running bot.** If the old CPTB or PCBP still looks active (files changed in the last two minutes), it stops with a message, because two copies of a bot must never trade at the same time.
-- **PCBP runs the Crypto Bot code.** Its volume must hold that bot's data (`bot.db`, `secret.key`, `models/*.joblib`). Files the old 1-minute PCBP program wrote (`journal.jsonl`, `models/model_BTCUSD.json` and the like) are moved into `.pcbp-1min-program/` inside the same volume: kept, never deleted, and never read. Data sitting one folder down (`data/bot.db`) is moved to the top. An old volume that holds only 1-minute program files isn't copied.
+- **PCBP runs the same engine as CPTB.** Its volume must hold that bot's data (`bot.db`, `secret.key`, `models/*.joblib`). Files the old 1-minute PCBP program wrote (`journal.jsonl`, `models/model_BTCUSD.json` and the like) are moved into `.pcbp-1min-program/` inside the same volume: kept, never deleted, and never read. Data sitting one folder down (`data/bot.db`) is moved to the top. An old volume that holds only 1-minute program files isn't copied.
 - **A record of each migration** is kept in the hub's volume and shown on the dashboard's **System** page.
 
 Steps:
@@ -80,7 +80,7 @@ docker run --rm -u 0 -v pcbp_history:/v -v /path/to/BackupData.zip:/b.zip:ro ghc
 2. **Keys between the bots:** make two random values, 32+ characters each, for example `openssl rand -hex 32` twice. They go in `CPTB_TOKEN` and `PCBP_TOKEN`.
 3. **Images:** a private repo's image needs Portainer to have a GHCR login (Registries → Add registry → `ghcr.io`, your GitHub user, a classic token with `read:packages`), or the package made public. **"unauthorized"** on deploy means an image couldn't be pulled: check the name first, then the login.
 4. **Portainer:** Stacks → Add stack → **Web editor** → paste `deploy/stack.yml`.
-5. **Environment variables:** upload a filled-in `deploy/stack.env.example`. Required: `BOT_DOMAIN`, `HUB_ADMIN_PASSWORD`, `CPTB_TOKEN`, `PCBP_TOKEN`, `CPTB_ALPACA_PAPER_KEY/SECRET`, `HUB_ALPACA_PAPER_KEY/SECRET`, `PCBP_ALPACA_KEY_ID/SECRET`. `PCBP_IMAGE` is `ghcr.io/xs-t/crypto-bot:latest` by default: if your saved variables still say `ghcr.io/xs-t/pcbp:latest`, change or delete that line.
+5. **Environment variables:** upload a filled-in `deploy/stack.env.example`. Required: `BOT_DOMAIN`, `HUB_ADMIN_PASSWORD`, `CPTB_TOKEN`, `PCBP_TOKEN`, `CPTB_ALPACA_PAPER_KEY/SECRET`, `HUB_ALPACA_PAPER_KEY/SECRET`, `PCBP_ALPACA_KEY_ID/SECRET`. `PCBP_IMAGE` stays `ghcr.io/xs-t/pcbp:latest`: PCBP's repo now builds the new engine into that image (the 1-minute program is on its `legacy-1min-program` branch).
 6. **Deploy.** `migrate` runs and exits, then the three bots start.
 7. **Open `https://BOT_DOMAIN/`,** sign in as `HUB_ADMIN_USER` / `HUB_ADMIN_PASSWORD`, and set up 2FA when asked. Then:
    - **Overview** should show all three bots answering.

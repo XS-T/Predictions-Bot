@@ -5,7 +5,7 @@
 #         Traefik). Users with roles and 2FA, alerts (Discord, email, browser), audit log, daily backups.
 #         It controls CPTB and PCBP through their internal APIs, with a shared key per bot, and learns from both.
 #   cptb  CPTB crypto bot, headless — private "bots" network only, no ports, no dashboard of its own
-#   pcbp  PCBP, the same Crypto Bot code as CPTB with its own data, account and key — headless, private
+#   pcbp  PCBP, its own image (the same engine as CPTB) with its own data, account and key — headless, private
 #         "bots" network only, no ports. Its history (bot.db, models/*.joblib) carries on.
 #   migrate  runs once before the bots: copies each bot's data from its OLD volume (if you name it) into this
 #            stack's volume, leaving the original untouched. Never overwrites data that's already here.
@@ -65,7 +65,7 @@ services:
     logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
 
   pcbp:
-    image: ${PCBP_IMAGE:-ghcr.io/xs-t/crypto-bot:latest}   # the same Crypto Bot code as CPTB
+    image: ${PCBP_IMAGE:-ghcr.io/xs-t/pcbp:latest}   # PCBP's own repo and image (same engine as CPTB)
     pull_policy: ${PULL_POLICY:-missing}
     restart: unless-stopped
     depends_on:

@@ -6,11 +6,11 @@ The **master model** and the **hub** for three self-learning crypto bots on Alpa
 |---|---|---|---|---|
 | **Predictions Bot** (this one) | XS-T/Predictions-Bot | 1h candles, 1-day horizon | Neural network + gradient-boosted trees | Master model, and the one dashboard for all three |
 | **CPTB** | [XS-T/CPTB](https://github.com/XS-T/CPTB) | 4h candles, 1-day horizon | Neural network + gradient-boosted trees | Teacher |
-| **PCBP** | Runs CPTB's code ([XS-T/CPTB](https://github.com/XS-T/CPTB)) with its own data | 4h candles, 1-day horizon (its own settings) | Neural network + gradient-boosted trees | Teacher, the senior bot: its history goes back to October |
+| **PCBP** | [XS-T/PCBP](https://github.com/XS-T/PCBP) | 4h candles, 1-day horizon (its own settings) | Neural network + gradient-boosted trees | Teacher, the senior bot: its history goes back to October |
 
 Every bot is self-learning, has **its own Alpaca account**, and learns from price history, from how its own predictions turned out, and from its own trades. This bot also learns from the other two: their opinions at every candle, their track records, and both bots' real closed trades. The long-term goal is one model that has absorbed what all three know.
 
-**PCBP and CPTB are the same program** (the Crypto Bot), each with its own data, Alpaca account, key and settings. PCBP's data is the older bot's: its predictions, graded results and models (`bot.db`, `models/model_<number>.joblib`) carry on. The separate 1-minute PCBP program (XS-T/PCBP) isn't part of the stack any more.
+**PCBP and CPTB run the same engine**, each in its own repo and image, with its own data, Alpaca account, key and settings. PCBP's data is the older bot's: its predictions, graded results and models (`bot.db`, `models/model_<number>.joblib`) carry on. The earlier 1-minute PCBP program is kept on PCBP's `legacy-1min-program` branch and isn't part of the stack any more.
 
 All three run as **one Docker stack**. This bot is the only container on Traefik and serves **one dashboard** that controls everything. CPTB and PCBP run headless on a private network. Deploying: [deploy/README.md](deploy/README.md).
 
