@@ -162,3 +162,18 @@ def best_blend_weight(y, p_nn, p_gbm):
     grid = np.linspace(0, 1, 11)
     losses = [_wlogloss(y, w * p_nn + (1 - w) * p_gbm) for w in grid]
     return float(grid[int(np.argmin(losses))])
+
+
+def model_X(model, X, fallback=None):
+    """The columns this model was trained on, from a table that may hold more: a wrapper's own list, else what
+    scikit-learn recorded at fit time (models from before the multi-timeframe view were plain estimators on the
+    30 base features), else `fallback`."""
+    if not hasattr(X, "columns"):
+        return X
+    cols = getattr(model, "features_", None)
+    if not cols:
+        names = getattr(model, "feature_names_in_", None)
+        cols = list(names) if names is not None else None
+    if not cols:
+        return X[fallback] if fallback is not None else X
+    return X[list(cols)]

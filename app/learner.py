@@ -28,6 +28,7 @@ from .db import ModelVersion, Prediction, Trade, get_settings, log, now, session
 from . import teachers
 from .advisors import ALL_FEATURES, attach as attach_advisors
 from . import mtf
+from .models import model_X
 from .features import (FEATURES, add_realistic_labels, build_features, label_signature, round_trip_cost,
                        simulate_trades)
 from .market_data import BENCH, load_candles
@@ -394,7 +395,7 @@ class Brain:
                 if len(fresh) >= 300:
                     try:
                         pf = challenger.predict_proba(fresh)[:, 1]
-                        pc = champ.predict_proba(fresh)[:, 1]
+                        pc = champ.predict_proba(model_X(champ, fresh))[:, 1]
                         args = (fresh["y"].values, fresh["fwd_ret"].values, cost_actual, st["entry_threshold"])
                         cm_fresh, champ_metrics = self.evaluate(pf, *args), self.evaluate(pc, *args)
                         compare_on = f"{len(fresh)} rows the champion never saw"
@@ -632,7 +633,7 @@ class Brain:
         with self.lock:
             if self.model is None:
                 return None
-            raw = float(self.model.predict_proba(X)[:, 1][0])
+            raw = float(self.model.predict_proba(model_X(self.model, X))[:, 1][0])
             comps = None
             if isinstance(self.model, Ensemble):
                 comps = {"neural": float(self.model.nn.predict_proba(X)[:, 1][0]),
