@@ -203,3 +203,18 @@ body:not(.role-admin) .admin-only { display: none !important; }
 #examTbl td { white-space: normal; }
 
 .botcard.st-locked { border-top-color: var(--accent); } .botcard.st-locked .state { color: var(--accent); }
+
+/* key/value tables (Learning loops): labels stay on one line, values wrap inside the card */
+table.kvt { table-layout: fixed; width: 100%; }
+table.kvt td:first-child { width: 40%; color: var(--muted); white-space: normal; }
+table.kvt td:last-child { white-space: normal; word-break: break-word; }
+h2.section { margin: 0; font-size: 15px; font-weight: 600; }
+.gate-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.gate-row:last-child { border-bottom: 0; }
+.gate-row .progress { grid-column: 1 / -1; width: 100%; margin: 0; }
+.ptab { display: none; } .ptab.active { display: block; }
+#view-pcbp .wsbar nav { display: flex; gap: 2px; overflow-x: auto; }
+#pnav button.active { background: var(--panel2); color: var(--text); }
+.mcard .kvs { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 13px; }
+.mcard .kvs span:nth-child(odd) { color: var(--muted); }
+table.kvt .pill { white-space: normal; display: inline; line-height: 1.7; }

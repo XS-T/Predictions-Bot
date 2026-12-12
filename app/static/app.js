@@ -185,6 +185,14 @@ $('saveBtn').onclick = () => act(async () => {
 let lastTrainTs = null, lastTradeTs = null;
 function notify(title, body) { toast(`${title} — ${body}`); }  // desktop pop-ups come from the hub's alerts (hub.js)
 function setStrip(kind, html) { $('botStatus').className = 'status-strip ' + kind; $('bsText').innerHTML = html; }
+function noModelReason(s) {  // why there's no model yet, in plain words (status strip + Learning tab)
+  const e = s.engine, m = s.model, b = e.backfill, ms = m.meta || {}, lr = ms.last_result;
+  if (b && b.done < b.total) return `downloading price history from Alpaca (${b.done}/${b.total} coins), then it trains`;
+  if (m.training) return `training the first model now (${esc(ms.train_stage || 'starting')})`;
+  if (e.data_note) return `${esc(e.data_note)}; it trains as soon as that history is in`;
+  if (lr && !lr.ok) return `the last training attempt didn't finish: ${esc(lr.msg)}`;
+  return 'preparing the first training run';
+}
 function renderStatusStrip(s) {
   const e = s.engine, m = s.model, b = e.backfill, ms = m.meta || {};
   if (s.account && s.account.error) return setStrip('warn', `Alpaca account unavailable: ${esc(s.account.error)}`);
@@ -198,7 +206,7 @@ function renderStatusStrip(s) {
   }
   if (e.data_note && !m.version) return setStrip('warn', esc(e.data_note) + ' — will train as soon as history is in.');
   const lr = ms.last_result;
-  if (!m.version) return setStrip('busy', lr && !lr.ok ? `Waiting to train: ${esc(lr.msg)}` : 'Preparing first model…');
+  if (!m.version) return setStrip(lr && !lr.ok ? 'warn' : 'busy', 'No model yet: ' + noModelReason(s));
   const res = lr && lr.ok ? (lr.promoted ? ` · last training ${ago(lr.ts)}: new model v${lr.version} promoted (${lr.seconds}s)`
                                          : ` · last training ${ago(lr.ts)}: challenger rejected, kept v${m.version}`)
             : lr && !lr.ok ? ` · last training ${ago(lr.ts)}: ${esc(lr.msg)}` : '';
@@ -515,21 +523,23 @@ async function refreshStatus() {
   if (s.engine.tradable) $('tradableHint').textContent = 'Tradable on Alpaca: ' + s.engine.tradable.join(', ');
 
   const m = s.model, h = m.metrics?.holdout;
+  const after = '<span class="muted">after the first training</span>';
   $('loops').innerHTML = `
-    <table>
-      <tr><td>Market model</td><td>${m.version ? 'v' + m.version : '—'} ${m.training ? '<span class="pill">training…</span>' : ''}</td></tr>
-      <tr><td>Holdout AUC</td><td class="num">${h ? h.auc.toFixed(3) : '—'}</td></tr>
-      <tr><td>Holdout sim trades</td><td class="num">${h ? `${h.trades_at_threshold} · avg net ${pct(h.avg_net_ret_at_threshold, 2)}` : '—'}</td></tr>
-      <tr><td>Edge check (gates live trading)</td><td>${m.edge_ok ? '<span class="pill win">passed</span>' : '<span class="pill loss">no proven edge — live trading blocked</span>'}</td></tr>
-      <tr><td>Last trained</td><td>${ago(m.last_train_ts)}</td></tr>
-      <tr><td>Next retrain</td><td>${m.last_train_ts ? ago(m.last_train_ts + S.retrain_hours * 3600) : '—'}</td></tr>
+    ${m.version ? '' : `<div class="note" style="margin:0 0 10px">No model yet: ${noModelReason(s)}. These fill in once it has trained.</div>`}
+    <table class="kvt">
+      <tr><td>Market model</td><td>${m.version ? 'v' + m.version : after} ${m.training ? '<span class="pill">training…</span>' : ''}</td></tr>
+      <tr><td>Holdout AUC</td><td class="num">${h ? h.auc.toFixed(3) : after}</td></tr>
+      <tr><td>Holdout sim trades</td><td class="num">${h ? `${h.trades_at_threshold} · avg net ${pct(h.avg_net_ret_at_threshold, 2)}` : after}</td></tr>
+      <tr><td>Edge check (gates live trading)</td><td>${m.edge_ok ? '<span class="pill win">passed</span>' : m.version ? '<span class="pill loss">no proven edge — live trading blocked</span>' : '<span class="pill">not checked yet — live trading blocked</span>'}</td></tr>
+      <tr><td>Last trained</td><td>${m.last_train_ts ? ago(m.last_train_ts) : 'never'}</td></tr>
+      <tr><td>Next retrain</td><td>${m.last_train_ts ? ago(m.last_train_ts + S.retrain_hours * 3600) : 'as soon as history is in'}</td></tr>
       <tr><td>Calibration from live record</td><td>${m.calibrated ? '<span class="pill win">active</span>' : '<span class="pill">needs ~60 graded predictions</span>'}</td></tr>
       <tr><td>Entry threshold</td><td class="num">${pct(thr)} ${S.auto_threshold ? '(self-tuning)' : '(manual)'}</td></tr>
       <tr><td>Alpaca trades learned from</td><td class="num">${(() => { const t = (m.meta || {}).trades_by_mode || {}; return Object.keys(t).length ? Object.entries(t).map(([k, v]) => `${k} ${v}`).join(' · ') + ' (live counts 2×)' : 'none yet'; })()}</td></tr>
-      <tr><td>Training examples</td><td class="num">${m.metrics?.candle_samples != null ? `${m.metrics.candle_samples.toLocaleString()} from price history · ${m.metrics.trade_samples} from own trades` : '—'}</td></tr>
+      <tr><td>Training examples</td><td class="num">${m.metrics?.candle_samples != null ? `${m.metrics.candle_samples.toLocaleString()} from price history · ${m.metrics.trade_samples} from own trades` : after}</td></tr>
       <tr><td>Grading</td><td>realistic trade: ${S.horizon_hours}h max hold, fees + spread, stop ${S.stop_atr_mult}×ATR / target ${S.tp_atr_mult}×ATR${S.trailing_stop ? ', trailing' : ''}</td></tr>
       <tr><td>Real fill slippage (Alpaca)</td><td class="num">${s.engine.fill_slippage ? `${pct(s.engine.fill_slippage.median, 3)} median of ${s.engine.fill_slippage.n} fills → used in costs` : 'needs 10+ fills'}</td></tr>
-      <tr><td>Trade data in learning</td><td>${(() => { const g = (m.meta || {}).trade_gate; if (!g) return '—';
+      <tr><td>Trade data in learning</td><td>${(() => { const g = (m.meta || {}).trade_gate; if (!g) return after;
         if (!g.enabled) return '<span class="pill">gate off: trades count from the first one</span>';
         return g.ok ? '<span class="pill win">on: predictions proved good</span>' : '<span class="pill">waiting for predictions to prove good</span> <span class="muted small">' +
           g.checks.filter(c => !c.ok).map(c => esc(c.name + ': ' + c.detail)).join(' · ') + '</span>'; })()}</td></tr>
@@ -553,6 +563,78 @@ async function refreshPerf() {
   $('kHit').textContent = pr.signal_hit_rate != null ? pct(pr.signal_hit_rate) : '—';
   $('kHitS').textContent = pr.graded ? `${pr.signal_count} signals of ${pr.graded} graded` : 'nothing graded yet';
   return p;
+}
+
+// ---------- master model (Predictions Bot overview) ----------
+const MC = {master: '#338ced', with: '#00a888', cptb: '#e76624', pcbp: '#9887ef', stated: '#d28e05', actual: '#00a888'};
+const aucOpts = {maintainAspectRatio: false, animation: false, parsing: false, interaction: {mode: 'index', intersect: false},
+  scales: {x: {type: 'linear', title: {display: true, text: 'model version'}, ticks: {precision: 0, stepSize: 1}},
+           y: {title: {display: true, text: 'AUC on unseen data'}, ticks: {callback: v => (+v).toFixed(2)}}},
+  plugins: {legend: {position: 'bottom'}, tooltip: {callbacks: {label: c => `${c.dataset.label}: ${c.parsed.y.toFixed(3)}`}}}};
+const mExamChart = new Chart($('mExamChart'), {type: 'line', data: {datasets: [
+    Object.assign(lineDs('Master on its own', MC.master), {pointRadius: 3}), Object.assign(lineDs('Master with teachers', MC.with), {pointRadius: 3}),
+    Object.assign(lineDs('CPTB alone', MC.cptb), {pointRadius: 3, borderDash: [5, 4]}), Object.assign(lineDs('PCBP alone', MC.pcbp), {pointRadius: 3, borderDash: [5, 4]})]},
+  options: aucOpts});
+const mHonestChart = new Chart($('mHonestChart'), {type: 'line', data: {labels: [], datasets: [
+    Object.assign(lineDs('What it said (avg probability)', MC.stated), {pointRadius: 2}), Object.assign(lineDs('What happened (win rate)', MC.actual), {pointRadius: 2})]},
+  options: {maintainAspectRatio: false, animation: false, interaction: {mode: 'index', intersect: false},
+    scales: {x: {ticks: {maxTicksLimit: 8}}, y: {suggestedMin: 0, suggestedMax: 1, ticks: {callback: v => pct(v, 0)}}},
+    plugins: {legend: {position: 'bottom'}, tooltip: {callbacks: {label: c => `${c.dataset.label}: ${pct(c.parsed.y)}`}}}}});
+const mDailyChart = new Chart($('mDailyChart'), {type: 'bar', data: {labels: [], datasets: [
+    {label: 'Trade signals', data: [], backgroundColor: MC.master, stack: 'n', borderRadius: 3},
+    {label: 'Other predictions', data: [], backgroundColor: 'rgba(51,140,237,.35)', stack: 'n', borderRadius: 3}]},
+  options: {maintainAspectRatio: false, animation: false, scales: {x: {stacked: true, ticks: {maxTicksLimit: 8}}, y: {stacked: true, ticks: {precision: 0}}},
+    plugins: {legend: {position: 'bottom'}}}});
+const dayLbl = (ts) => new Date(ts * 1000).toLocaleDateString([], {month: 'short', day: 'numeric'});
+async function refreshMaster() {
+  const box = $('masterBox');
+  box.hidden = WS !== 'hub';
+  if (box.hidden) return;
+  const r = await api('/api/master');
+  const m = r.model, g = r.graduation || {}, gate = r.gate || {}, ex = r.latest_exam || {}, f3 = v => v == null ? '—' : (+v).toFixed(3);
+  $('mGrad').innerHTML = g.graduated ? '<span class="pill win">graduated: beats both teachers on its own</span>'
+    : `<span class="pill">graduation: ${g.streak || 0} of ${g.needed || 3} exams won in a row</span>`;
+  const sb = m.samples_by_source || {}, tot = Object.values(sb).reduce((a, b) => a + b, 0);
+  const tch = (sb.teacher_cptb_paper || 0) + (sb.teacher_cptb_live || 0), own = (sb.trade_paper || 0) + (sb.trade_live || 0);
+  const kp = [
+    ['Model', m.version ? `v${m.version}` : (m.training ? 'training…' : 'none yet'), m.version ? `${esc(m.model_type || '')} · trained ${ago(m.last_train_ts)}` : 'first training not finished'],
+    ['AUC on unseen data', f3(m.auc), m.auc == null ? '0.5 = coin flip' : m.auc >= 0.55 ? 'real skill (0.5 = coin flip)' : 'not yet better than 0.55'],
+    ['Network share of the blend', m.blend_weight == null ? '—' : pct(m.blend_weight, 0), m.components_auc ? `network ${f3(m.components_auc.neural)} · trees ${f3(m.components_auc.gbm)}` : 'neural network + trees'],
+    ['Latest exam', ex.master_alone != null ? f3(ex.master_alone) : '—', ex.master_alone != null ? `with teachers ${f3(ex.master_with_teachers)} · CPTB ${f3(ex.teachers?.cptb?.teacher)} · PCBP ${f3(ex.teachers?.pcbp?.teacher)}` : 'runs at each training'],
+    ['Learned from', tot ? tot.toLocaleString() : '—', tot ? `${(sb.candle || 0).toLocaleString()} candles · ${own} own trades · ${tch} CPTB trades` : 'examples in the current model'],
+    ['Trading', gate.ok ? 'unlocked' : 'locked', gate.ok ? 'predictions proved accurate' : 'until predictions prove accurate'],
+  ];
+  $('mKpis').innerHTML = kp.map(([t, v, d]) => `<div class="card kpi"><h3>${t}</h3><div class="v">${v}</div><div class="s">${d}</div></div>`).join('');
+  const V = r.versions || [], pt = f => V.filter(v => f(v) != null).map(v => ({x: v.version, y: f(v)}));
+  mExamChart.data.datasets[0].data = pt(v => v.master_alone ?? v.auc); mExamChart.data.datasets[1].data = pt(v => v.master_with_teachers);
+  mExamChart.data.datasets[2].data = pt(v => v.cptb); mExamChart.data.datasets[3].data = pt(v => v.pcbp);
+  mExamChart.update();
+  $('mExamNote').textContent = V.length ? '0.5 = coin flip. Each training run scores them all on the same recent hours none trained on (before the first exam, the master line is its own holdout AUC).'
+    : 'Fills in after the first training run.';
+  const D = r.daily || [];
+  mHonestChart.data.labels = D.map(d => dayLbl(d.ts));
+  mHonestChart.data.datasets[0].data = D.map(d => d.stated); mHonestChart.data.datasets[1].data = D.map(d => d.actual);
+  mHonestChart.update();
+  const n = D.reduce((a, d) => a + d.n, 0);
+  $('mHonestNote').textContent = n ? `${n.toLocaleString()} graded predictions in the last 60 days. The closer the two lines, the more its confidence can be trusted.`
+    : 'No graded predictions yet: each one is graded once its horizon has passed.';
+  mDailyChart.data.labels = D.map(d => dayLbl(d.ts));
+  mDailyChart.data.datasets[0].data = D.map(d => d.signals); mDailyChart.data.datasets[1].data = D.map(d => d.n - d.signals);
+  mDailyChart.update();
+  $('mGate').innerHTML = (gate.checks || []).map(c => {
+    let w = c.ok ? 100 : 0;
+    if (c.value != null && c.need) w = c.floor != null ? Math.max(0, Math.min(100, 100 * (c.value - c.floor) / (c.need - c.floor))) : Math.min(100, 100 * c.value / c.need);
+    return `<div class="gate-row"><span><span class="light ${c.ok ? 'ok' : 'fail'}"></span>${esc(c.name)}</span><span class="muted small">${esc(c.detail)}</span>
+      <span class="progress"><i style="width:${w.toFixed(0)}%;${c.ok ? 'background:var(--green)' : ''}"></i></span></div>`;
+  }).join('') + `<p class="muted small" style="margin:8px 0 0">${gate.ok ? 'All passed: it may buy, and closed trades (its own and CPTB\'s) teach it.' : 'Until all three pass it buys nothing and trades don\'t teach it; it keeps predicting and learning from price history and its teachers.'}</p>`;
+  const O = r.opinions || {};
+  $('mOpin').innerHTML = '<tr><th>Coin</th><th>Master: trade wins</th><th>CPTB: trade wins</th><th>PCBP: next 5 min</th><th>PCBP: last hour</th><th>Agree?</th></tr>' +
+    Object.entries(O).map(([k, o]) => { const t = o.teachers || {}, up = (v) => v == null ? '—' : `<span class="${v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${v > 0 ? '▲' : v < 0 ? '▼' : '•'} ${(v * 100).toFixed(3)}%</span>`;
+      const mp = o.master, cp = t.has_cptb ? t.cptb_p : null;
+      const votes = [mp != null ? mp >= 0.5 : null, cp != null ? cp >= 0.5 : null, t.pcbp_mean60 != null ? t.pcbp_mean60 > 0 : null].filter(v => v != null);
+      const agree = votes.length < 2 ? '—' : votes.every(v => v === votes[0]) ? `<span class="pill win">all ${votes[0] ? 'up' : 'down'}</span>` : '<span class="pill">mixed</span>';
+      return `<tr><td>${esc(k)}</td><td class="num">${o.abstain ? '<span class="pill loss" title="' + esc(o.abstain) + '">abstained</span>' : mp == null ? '—' : pct(mp)}</td>
+        <td class="num">${cp == null ? '—' : pct(cp)}</td><td class="num">${up(t.pcbp_last)}</td><td class="num">${up(t.pcbp_mean60)}</td><td>${agree}</td></tr>`; }).join('');
 }
 
 async function refreshEquity() {
@@ -645,7 +727,7 @@ async function refresh() {
     const st = await refreshStatus();
     renderStatusStrip(st); checkAlerts(st);
     const jobs = [refreshPerf()];
-    if (currentTab === 'overview') jobs.push(refreshEquity());
+    if (currentTab === 'overview') { jobs.push(refreshEquity()); jobs.push(refreshMaster()); }
     if (currentTab === 'trades') jobs.push(refreshTrades());
     if (currentTab === 'predictions') jobs.push(refreshPreds());
     if (currentTab === 'learning') { renderNN(st); jobs.push(refreshLearning()); }
@@ -706,6 +788,7 @@ $('logRefresh').onclick = refreshLogs; $('logLevel').onchange = refreshLogs;
 // reset everything that belongs to one bot when switching between the Predictions Bot and CPTB
 function resetWorkspace() {
   GEN++; busy = false;
+  $('masterBox').hidden = true;  // the master-model section belongs to the Predictions Bot only
   formBuilt = false; S = null; coinsLoaded = 0; coinResults = []; horizonLoaded = 0; limitsTouched = false; lastTrainTs = null;
   $('setForm').innerHTML = ''; $('brSym').innerHTML = '';
   ['sigTbl', 'posTbl', 'tradeTbl', 'symTbl', 'reasonTbl', 'ordTbl', 'predTbl', 'modelTbl', 'coinTbl', 'coinLimTbl', 'horizonTbl',
