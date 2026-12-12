@@ -109,8 +109,18 @@ class NeuralNet:
         return self
 
     def predict_proba(self, X):
-        X = X[getattr(self, "features_", BASE_FEATURES)] if hasattr(X, "columns") else X
+        X = _own_columns(self, X)
         return self.net.predict_proba(self._prep(X))
+
+
+def _own_columns(model, X):
+    """The columns a model was trained on, in its order. Models remember their own list (those saved before they
+    did were trained on the base list). An input the table no longer has (e.g. a teacher input that was renamed)
+    becomes unknown (NaN): the network fills it with its training median and the trees route it as missing, so
+    an older model keeps predicting instead of crashing the engine."""
+    if not hasattr(X, "columns"):
+        return X
+    return X.reindex(columns=list(getattr(model, "features_", BASE_FEATURES)))
 
 
 def make_gbm():
@@ -136,8 +146,7 @@ class GBM:
         return self
 
     def predict_proba(self, X):
-        # models remember their own input columns; models saved before they did were trained on the base list
-        X = X[getattr(self, "features_", BASE_FEATURES)] if hasattr(X, "columns") else X
+        X = _own_columns(self, X)
         return self.model.predict_proba(X)
 
 
