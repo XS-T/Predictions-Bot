@@ -50,8 +50,15 @@ def client() -> httpx.Client:
     global _client
     with _client_lock:
         if _client is None:
-            _client = httpx.Client(timeout=httpx.Timeout(30.0, connect=4.0), follow_redirects=False)
+            # idle connections are dropped after 2s: the bots' server closes them after 5s, and reusing one it has
+            # just closed made a request fail now and then ("Server disconnected"), shown as a 502
+            _client = httpx.Client(timeout=httpx.Timeout(30.0, connect=4.0), follow_redirects=False,
+                                   limits=httpx.Limits(max_connections=20, max_keepalive_connections=8,
+                                                       keepalive_expiry=2.0))
         return _client
+
+
+ATTEMPTS = 3  # a restarting bot or a dropped connection is retried briefly before the page sees an error
 
 
 def connected(bot: str) -> bool:
@@ -68,11 +75,25 @@ def call(bot: str, method: str, path: str, *, user: str = "system", body=None, p
         raise BotError(503, f"{LABELS[bot]} has no internal key (set {bot.upper()}_TOKEN, 16+ characters)")
     headers = {"X-Internal-Token": b["token"], "X-Acting-User": "".join(c for c in user if c.isprintable())[:60],
                "Accept": "application/json"}
-    try:
-        r = client().request(method, f"{b['url']}/{path.lstrip('/')}", headers=headers, json=body, params=params,
-                             timeout=timeout)
-    except httpx.HTTPError as e:
-        raise BotError(502, f"{LABELS[bot]} isn't reachable ({type(e).__name__}). Is its container running?")
+    url = f"{b['url']}/{path.lstrip('/')}"
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            r = client().request(method, url, headers=headers, json=body, params=params, timeout=timeout)
+            break
+        except httpx.TimeoutException as e:
+            if isinstance(e, (httpx.ConnectTimeout, httpx.PoolTimeout)) and attempt < ATTEMPTS:
+                time.sleep(0.4 * attempt)
+                continue
+            raise BotError(504, f"{LABELS[bot]} didn't answer within {timeout:.0f}s ({type(e).__name__}). It may be "
+                                f"busy training; if this keeps happening, check its container's memory and logs.")
+        except httpx.HTTPError as e:
+            # never sent (refused, DNS) -> safe to retry anything; dropped connection -> retry reads only
+            sent = not isinstance(e, httpx.ConnectError)
+            if attempt < ATTEMPTS and (not sent or method == "GET"):
+                time.sleep(0.4 * attempt)
+                continue
+            raise BotError(503, f"{LABELS[bot]} isn't reachable ({type(e).__name__}). If its container is restarting, "
+                                f"check its log and memory limit.")
     try:
         data = r.json()
     except ValueError:
@@ -132,6 +153,7 @@ def summarize_cptb_like(st: dict) -> dict:
                   "edge_ok": model.get("edge_ok")},
         "last_tick": eng.get("last_tick"), "next_bar": eng.get("next_bar_close"), "data_source": st.get("data_source"),
         "activity": eng.get("phase"), "last_error": eng.get("last_error"),
+        "runtime": st.get("runtime") or {},
     }
 
 
@@ -295,6 +317,8 @@ class Monitor:
         self.cursors = {}       # last seen trade / error ids per source
         self.failing = {}       # (bot, check name) -> level, for transition alerts
         self.last_validate = 0.0
+        self.started = {}       # per bot: process start time last seen (a change = it restarted)
+        self.restarts = {}      # per bot: restart times in the last 6 hours
         self.last_run = None
         self.errors = []
 
@@ -364,6 +388,7 @@ class Monitor:
                 if self.down_count.get(bot, 0) >= 2:
                     alerts.raise_alert("info", bot, "bot_down", f"{label} is back", "Answering the hub again.", cooldown=0)
                 self.down_count[bot] = 0
+                self._restarts(bot, summary.get("runtime") or {})
                 self._changes(bot, summary)
                 self._trades_and_errors(bot, st)
             except BotError as e:
@@ -371,6 +396,25 @@ class Monitor:
                 if self.down_count[bot] == 2:  # two misses in a row (~1 minute), not one blip
                     alerts.raise_alert("error", bot, "bot_down", f"{label} is down", e.detail, cooldown=0)
                 self.last[bot] = {"up": False}
+
+    def _restarts(self, bot: str, rt: dict):
+        """A bot whose process start time changed has restarted. Repeated restarts are almost always the container
+        running out of memory; say so, with its limit."""
+        started = rt.get("started_at")
+        if not started:
+            return
+        prev = self.started.get(bot)
+        self.started[bot] = started
+        if prev is None or started == prev:
+            return
+        hist = [t for t in self.restarts.get(bot, []) if t > time.time() - 6 * 3600] + [time.time()]
+        self.restarts[bot] = hist
+        lim = rt.get("mem_limit_mb")
+        why = (f" Its memory limit is {lim:.0f} MB; it needs about 2 GB to train ({bot.upper()}_MEM_LIMIT=2g)."
+               if lim and lim < 1500 else " If this repeats, check its log and memory limit.")
+        alerts.raise_alert("warn" if len(hist) < 3 else "error", bot, "bot_down",
+                           f"{LABELS[bot]} restarted" + (f" ({len(hist)} times in 6 hours)" if len(hist) > 1 else ""),
+                           "The bot's process started again." + why, cooldown=0)
 
     def check_hub(self):
         st = get_settings()

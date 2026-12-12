@@ -6,6 +6,8 @@ Each SQLite database goes in through SQLite's backup API (a consistent copy even
 is integrity-checked; other files keep their owner and permissions. The manifest records sizes, SHA-256 sums and
 database row counts. Old backups are pruned after `backup_keep_days`. Files the hub isn't allowed to read (CPTB's
 session key: it only signs logins and is recreated if missing) are listed in the manifest as skipped.
+1-minute candles are left out of the database copies: they're most of each database's size and every bot downloads
+them from Alpaca again after a restore. Archives are streamed from disk, never read into memory.
 
 Restore (stack stopped, run as root; see the runbook in deploy/README.md):
   python -m app.backups restore <backup name> <hub|cptb|pcbp> <target folder>
@@ -14,7 +16,6 @@ The target's current contents are moved to <target>/.pre-restore-<timestamp>/ fi
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -65,16 +66,35 @@ def _rows(con) -> dict[str, int]:
     return {n: con.execute(f'select count(*) from "{n}"').fetchone()[0] for n in names}
 
 
-def _add_file(tar: tarfile.TarFile, path: Path, arc: str, data: bytes | None = None):
+def _add_file(tar: tarfile.TarFile, path: Path, arc: str, content: Path | None = None):
+    """Add `path` (its owner, mode and time) to the archive, with the bytes of `content` if given (a database
+    copy). Streamed from disk: a bot's database can be gigabytes, and reading it into memory could get the hub
+    killed for memory in the middle of the night."""
     st = os.lstat(path)
     ti = tarfile.TarInfo(arc)
     ti.uid, ti.gid, ti.mode, ti.mtime = st.st_uid, st.st_gid, st.st_mode & 0o7777, int(st.st_mtime)
-    if data is None:
-        with open(path, "rb") as f:
-            data = f.read()
-    ti.size = len(data)
-    tar.addfile(ti, io.BytesIO(data))
-    return len(data)
+    src = content or path
+    ti.size = os.path.getsize(src)
+    with open(src, "rb") as f:
+        tar.addfile(ti, f)
+    return ti.size
+
+
+# re-downloaded from Alpaca after a restore, and most of a database's size: left out of backups
+REFETCHABLE_TABLES = ("minute_candles",)
+
+
+def _drop_refetchable(con: sqlite3.Connection) -> dict:
+    have = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+    left_out = {}
+    for t in REFETCHABLE_TABLES:
+        if t in have:
+            left_out[t] = con.execute(f"select count(*) from {t}").fetchone()[0]
+            con.execute(f"delete from {t}")
+    if left_out:
+        con.commit()
+        con.execute("vacuum")
+    return left_out
 
 
 def archive(bot: str, src: Path, dest: Path) -> dict:
@@ -102,18 +122,22 @@ def archive(bot: str, src: Path, dest: Path) -> dict:
                     continue
                 try:
                     if _is_sqlite(p):
-                        with tempfile.TemporaryDirectory() as td:
+                        # the copy goes next to the archives (on disk), never to /tmp, which may be memory
+                        with tempfile.TemporaryDirectory(dir=dest.parent) as td:
                             copy = Path(td) / "db"
                             s, d = _sqlite_ro(p), sqlite3.connect(copy)
                             s.backup(d)
+                            s.close()
                             ok = d.execute("pragma integrity_check").fetchone()[0]
+                            left_out = _drop_refetchable(d)
                             rows = _rows(d)
                             d.close()
-                            s.close()
                             if ok != "ok":
                                 raise RuntimeError(f"integrity check failed for {arc}: {ok}")
-                            info["bytes"] += _add_file(tar, p, arc, copy.read_bytes())
+                            info["bytes"] += _add_file(tar, p, arc, copy)
                             info["databases"][arc] = {"tables": len(rows), "rows": sum(rows.values())}
+                            if left_out:
+                                info["databases"][arc]["left_out"] = left_out
                     else:
                         info["bytes"] += _add_file(tar, p, arc)
                     info["files"] += 1
