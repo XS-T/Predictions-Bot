@@ -81,7 +81,18 @@ def call(bot: str, method: str, path: str, *, user: str = "system", body=None, p
     if r.status_code >= 400:
         detail = data.get("detail") or data.get("error") if isinstance(data, dict) else None
         raise BotError(r.status_code, str(detail or f"{LABELS[bot]} answered {r.status_code}"))
-    return data
+    return json_safe(data)
+
+
+def json_safe(obj):
+    """NaN/infinity from a bot become null, so relaying it to the browser never fails on strict JSON."""
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [json_safe(v) for v in obj]
+    if isinstance(obj, float) and (obj != obj or obj in (float("inf"), float("-inf"))):
+        return None
+    return obj
 
 
 def forward_allowed(bot: str, method: str, path: str) -> bool:
